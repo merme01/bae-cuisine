@@ -66,8 +66,13 @@ class TcpTransport(private val host: String, private val port: Int) : Transport 
 }
 
 /**
- * Base moteur simulée pour le mode démo. Physique volontairement simple et SYNTHÉTIQUE :
- * elle sert à essayer l'interface, pas à valider un comportement réel.
+ * Base moteur **Connect** simulée pour le mode démo. Physique volontairement simple et
+ * SYNTHÉTIQUE : elle sert à essayer l'interface, pas à valider un comportement réel.
+ *
+ * Elle tient le rôle de la base, pas celui du pilote : elle lit les trames de commande et
+ * fabrique les trames d'état, c'est-à-dire l'exact inverse d'un [app.toque.core.protocol.BoardCodec].
+ * Elle s'appuie donc directement sur `Mcc`, le protocole qu'elle imite. Simuler une base Smart
+ * demanderait une autre classe, pas un codec.
  */
 class SimBoard(private val clock: Clock) {
     private val parser = MccStreamParser(Mcc.TX_SIZE)

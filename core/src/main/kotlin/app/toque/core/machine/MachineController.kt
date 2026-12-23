@@ -2,12 +2,13 @@ package app.toque.core.machine
 
 import app.toque.core.i18n.tr
 import app.toque.core.i18n.trKey
+import app.toque.core.protocol.BoardCodec
+import app.toque.core.protocol.ConnectCodec
 import app.toque.core.protocol.Direction
-import app.toque.core.protocol.Mcc
 import app.toque.core.protocol.MccProtocolException
-import app.toque.core.protocol.MccStreamParser
 import app.toque.core.protocol.Operation
 import app.toque.core.protocol.Telemetry
+import app.toque.core.protocol.hex
 
 interface Clock {
     fun nowMs(): Long
@@ -107,10 +108,12 @@ private const val STEADY_G = 5
 class MachineController(
     private val clock: Clock,
     var config: ControllerConfig = ControllerConfig(),
+    /** Protocole de la base pilotée. Le Connect reste le défaut. */
+    private val codec: BoardCodec = ConnectCodec,
 ) {
     var listener: ((MachineEvent) -> Unit)? = null
 
-    private val parser = MccStreamParser()
+    private val parser = codec.newRxParser()
     private val frameBuffer = ArrayList<ByteArray>(4)
 
     var latest: Telemetry? = null
@@ -191,7 +194,7 @@ class MachineController(
 
     private fun onFrame(raw: ByteArray) {
         val t = try {
-            Mcc.decodeRx(raw)
+            codec.decodeRx(raw)
         } catch (e: MccProtocolException) {
             return
         }
@@ -229,7 +232,7 @@ class MachineController(
         }
 
         if (t.errorDetected && fault?.code != FaultCode.BOARD_ERROR) {
-            raiseFault(FaultCode.BOARD_ERROR, Mcc.boardErrorMessage(t.errorCode), t.errorCode)
+            raiseFault(FaultCode.BOARD_ERROR, codec.errorMessage(t.errorCode), t.errorCode)
         }
 
         val since = stopSinceMs
@@ -291,16 +294,16 @@ class MachineController(
         } else {
             stopSinceMs = null
         }
-        val frame = Mcc.encodeTx(wire.operation, wire.speed, wire.temperatureLevel, wire.direction, tarePending)
+        val frame = codec.encodeTx(wire.operation, wire.speed, wire.temperatureLevel, wire.direction, tarePending)
         tarePending = false
         lastWire = wire
         txFrames++
-        lastTxHex = Mcc.hex(frame)
+        lastTxHex = hex(frame)
         return frame
     }
 
     /** Trame d'arrêt immédiate (fermeture, plantage). */
-    fun stopFrame(): ByteArray = Mcc.encodeTx(Operation.STOP, 0, 0, lastWire.direction, false)
+    fun stopFrame(): ByteArray = codec.stopFrame(lastWire.direction)
 
     private fun stopSetting() = Setting(Operation.STOP, 0, 0, lastWire.direction)
 
@@ -358,7 +361,7 @@ class MachineController(
             return v
         }
         if (t.lidOpen) v += Violation("lid", tr("Fermez et verrouillez le couvercle"))
-        if (t.errorDetected) v += Violation("board_error", Mcc.boardErrorMessage(t.errorCode))
+        if (t.errorDetected) v += Violation("board_error", codec.errorMessage(t.errorCode))
         if (config.requireBowl && !t.bowlPresent) v += Violation("bowl", tr("Bol non détecté"))
         return v
     }

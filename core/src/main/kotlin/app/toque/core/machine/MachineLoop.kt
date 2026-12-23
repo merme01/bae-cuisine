@@ -1,6 +1,8 @@
 package app.toque.core.machine
 
 import app.toque.core.i18n.tr
+import app.toque.core.protocol.BoardCodec
+import app.toque.core.protocol.ConnectCodec
 import java.io.IOException
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
@@ -19,11 +21,13 @@ class MachineLoop(
     private val onSnapshot: (Snapshot) -> Unit = {},
     private val onEvent: (MachineEvent) -> Unit = {},
     private val log: (String) -> Unit = {},
+    /** Protocole de la base pilotée, transmis au contrôleur. Le Connect reste le défaut. */
+    codec: BoardCodec = ConnectCodec,
 ) {
     private val exec: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { r ->
         Thread(r, "toque-machine").apply { priority = Thread.MAX_PRIORITY }
     }
-    private val controller = MachineController(clock, config)
+    private val controller = MachineController(clock, config, codec)
     @Volatile private var transport: Transport? = null
     private var nextOpenAt = 0L
     private var openFailures = 0
