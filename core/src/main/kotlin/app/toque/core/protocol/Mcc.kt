@@ -257,14 +257,33 @@ object Mcc {
 
 /**
  * Découpage robuste d'un flux d'octets : réassemble les trames fragmentées, accepte les
- * trames collées et se resynchronise après des octets corrompus. Garde au plus 26 octets.
+ * trames collées et se resynchronise après des octets corrompus. Garde au plus [frameSize] - 1 octets.
+ *
+ * Indépendant du protocole : [header] donne les premiers octets attendus (début, puis longueur ou type),
+ * qui permettent d'écarter une fausse trame sans attendre sa fin ; [validator] juge la trame complète
+ * (somme de contrôle comprise) et lève [MccProtocolException] pour la refuser.
  */
-class MccStreamParser(private val expectedSize: Int = Mcc.RX_SIZE) {
-    init {
+class MccStreamParser(
+    private val frameSize: Int,
+    header: IntArray,
+    private val validator: (ByteArray) -> Unit,
+) {
+    /** Trames du Connect : réponses de la base (27 octets) par défaut, ou commandes (15 octets). */
+    constructor(expectedSize: Int = Mcc.RX_SIZE) : this(
+        expectedSize,
+        intArrayOf(0x55, expectedSize, if (expectedSize == Mcc.TX_SIZE) 0xA1 else 0xB1),
+        { Mcc.validate(it, expectedSize) },
+    ) {
         require(expectedSize == Mcc.TX_SIZE || expectedSize == Mcc.RX_SIZE)
     }
 
-    private val buffer = ByteArray(expectedSize)
+    private val header = header.copyOf()
+
+    init {
+        require(header.size in 1..frameSize)
+    }
+
+    private val buffer = ByteArray(frameSize)
     private var count = 0
     var discardedBytes = 0L
         private set
@@ -283,19 +302,20 @@ class MccStreamParser(private val expectedSize: Int = Mcc.RX_SIZE) {
     }
 
     fun feed(data: ByteArray, length: Int = data.size, out: MutableList<ByteArray> = ArrayList(2)): MutableList<ByteArray> {
-        val kind = if (expectedSize == Mcc.TX_SIZE) 0xA1 else 0xB1
         for (i in 0 until length) {
             buffer[count++] = data[i]
             while (count > 0) {
-                if ((buffer[0].toInt() and 0xFF) != 0x55) { dropFirst(); continue }
-                if (count < 2) break
-                if ((buffer[1].toInt() and 0xFF) != expectedSize) { invalidFrames++; dropFirst(); continue }
-                if (count < 3) break
-                if ((buffer[2].toInt() and 0xFF) != kind) { invalidFrames++; dropFirst(); continue }
-                if (count < expectedSize) break
-                val candidate = buffer.copyOf(expectedSize)
+                val wrong = firstWrongHeaderByte()
+                // Un octet de début absent n'est que du bruit ; la suite de l'en-tête fausse est une trame invalide.
+                if (wrong >= 0) {
+                    if (wrong > 0) invalidFrames++
+                    dropFirst()
+                    continue
+                }
+                if (count < frameSize) break
+                val candidate = buffer.copyOf(frameSize)
                 try {
-                    Mcc.validate(candidate, expectedSize)
+                    validator(candidate)
                 } catch (e: MccProtocolException) {
                     invalidFrames++
                     dropFirst()
@@ -306,5 +326,11 @@ class MccStreamParser(private val expectedSize: Int = Mcc.RX_SIZE) {
             }
         }
         return out
+    }
+
+    /** Position du premier octet reçu qui contredit l'en-tête attendu, ou -1. */
+    private fun firstWrongHeaderByte(): Int {
+        for (k in 0 until minOf(count, header.size)) if ((buffer[k].toInt() and 0xFF) != header[k]) return k
+        return -1
     }
 }

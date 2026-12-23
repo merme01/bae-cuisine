@@ -89,6 +89,82 @@ class ProtocolTest {
         assertTrue(p.bufferedBytes <= 26)
     }
 
+    /*
+     * Trame d'état mesurée sur un Monsieur Cuisine Smart SKMS 1200 A1 (firmware base 3090), en chauffe à 90 °C,
+     * moteur vitesse 2 : 53 octets, début 0xAA, longueur 0x0034, somme des octets 1 à 51 en dernier.
+     * Recopiée d'une capture d'écran : seuls le découpage et la somme de contrôle sont vérifiés ici, ne pas en
+     * déduire la position des champs.
+     */
+    private val smartRx = Mcc.parseHex(
+        "AA 00 34 01 0F 00 00 2F 08 02 0C 12 00 00 00 00 0C 00 00 00 00 00 00 00 2D 00 00 00 " +
+            "04 00 00 01 00 00 00 09 A1 02 00 00 00 00 00 03 00 00 00 00 00 00 00 00 88",
+    )
+
+    /** La même trame avec un autre numéro de séquence (octet 7), somme recalculée. */
+    private val smartRxNext = smartRx.copyOf().also {
+        it[7] = 0x30
+        it[52] = smartSum(it).toByte()
+    }
+
+    private fun smartSum(raw: ByteArray): Int = (1 until 52).sumOf { raw[it].toInt() and 0xFF } and 0xFF
+
+    private fun smartParser() = MccStreamParser(53, intArrayOf(0xAA, 0x00, 0x34)) { raw ->
+        if ((raw[52].toInt() and 0xFF) != smartSum(raw)) throw MccProtocolException("somme de contrôle")
+    }
+
+    @Test fun smartStreamReassemblesFragments() {
+        assertEquals(53, smartRx.size)
+        for (cut in 1..52) {
+            val p = smartParser()
+            assertTrue(p.feed(smartRx.copyOfRange(0, cut)).isEmpty())
+            assertEquals(cut, p.bufferedBytes)
+            assertArrayEquals(smartRx, p.feed(smartRx.copyOfRange(cut, 53)).single())
+            assertEquals(0, p.bufferedBytes)
+            assertEquals(0L, p.discardedBytes)
+            assertEquals(0L, p.invalidFrames)
+        }
+    }
+
+    @Test fun smartStreamAcceptsBackToBackFrames() {
+        val p = smartParser()
+        val frames = p.feed(smartRx + smartRxNext)
+        assertEquals(2, frames.size)
+        assertArrayEquals(smartRx, frames[0])
+        assertArrayEquals(smartRxNext, frames[1])
+        assertEquals(0L, p.discardedBytes)
+        assertEquals(0L, p.invalidFrames)
+    }
+
+    @Test fun smartStreamResynchronisesAfterLeadingGarbage() {
+        // Octet parasite quelconque : écarté sans compter de trame invalide.
+        val noise = smartParser()
+        assertArrayEquals(smartRx, noise.feed(byteArrayOf(0x13) + smartRx).single())
+        assertEquals(1L, noise.discardedBytes)
+        assertEquals(0L, noise.invalidFrames)
+
+        // Faux octet de début : la longueur qui suit ne correspond pas.
+        val falseStart = smartParser()
+        assertArrayEquals(smartRx, falseStart.feed(byteArrayOf(0xAA.toByte()) + smartRx).single())
+        assertEquals(1L, falseStart.discardedBytes)
+        assertEquals(1L, falseStart.invalidFrames)
+
+        // Octet de début corrompu : la trame est perdue, la suivante passe.
+        val badStart = smartParser()
+        val headless = smartRx.copyOf().also { it[0] = 0x2A }
+        assertArrayEquals(smartRxNext, badStart.feed(headless + smartRxNext).single())
+        assertEquals(53L, badStart.discardedBytes)
+    }
+
+    @Test fun smartStreamRejectsBadChecksum() {
+        val p = smartParser()
+        val bad = smartRx.copyOf().also { it[24] = (it[24].toInt() xor 1).toByte() }
+        assertArrayEquals(smartRxNext, p.feed(bad + smartRxNext).single())
+        assertEquals(1L, p.invalidFrames)
+        assertEquals(53L, p.discardedBytes)
+        p.feed(ByteArray(10_000) { 0xAA.toByte() })
+        assertTrue(p.bufferedBytes <= 52)
+    }
+
     @Test fun temperatureTable() {
         assertEquals(17, Mcc.levelForCelsius(120))
         assertEquals(-1, Mcc.levelForCelsius(98))
