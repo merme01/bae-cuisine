@@ -10,6 +10,7 @@ import app.toque.core.i18n.tr
 import app.toque.core.json.list
 import app.toque.core.json.obj
 import app.toque.core.machine.Accessory
+import app.toque.core.machine.Limits
 import app.toque.core.machine.LoadState
 import app.toque.core.machine.SafetyPolicy
 import app.toque.core.machine.Snapshot
@@ -112,6 +113,27 @@ class WebService(
 
     // ------------------------------------------------------------------ cuisson
 
+    /**
+     * Refus d'une chauffe **commandée à distance**, par-dessus la règle de l'appareil.
+     *
+     * Ce n'est pas la même question. `Safety.checkDryHeatStart` répond « le bol est-il vide »,
+     * et devant le robot cela suffit : l'utilisateur a les yeux sur le bol. D'ici, personne ne les
+     * a, et une chauffe dure jusqu'à 99 minutes à 130 °C. Deux conditions de plus, donc :
+     *
+     * - le poids doit **prouver** la charge (pas de tare qui ait pu effacer du contenu) ;
+     * - il doit atteindre [Limits.MIN_HEAT_LOAD_G], le seuil que `/api/warm` appliquait déjà avant
+     *   que la règle de l'appareil existe.
+     *
+     * Vaut pour les **trois** routes qui démarrent une chauffe (`cook`, `manual`, `warm`) et non
+     * pour la seule `warm` : `manual` va plus haut et plus longtemps qu'elle, et c'est elle qui
+     * courait le plus grand risque.
+     */
+    private fun remoteHeatRefusal(s: Snapshot): WebBackend.Outcome? {
+        val net = s.netLoadG ?: return err(409, tr("Poids incertain depuis la dernière remise à zéro : relance la chauffe depuis l'écran du robot."))
+        if (net < Limits.MIN_HEAT_LOAD_G) return err(409, tr("Chauffe à distance refusée : le bol contient moins de %d g et personne ne le surveille. Lance-la depuis l'écran du robot.", Limits.MIN_HEAT_LOAD_G))
+        return null
+    }
+
     private fun cook(b: Map<String, Any?>): WebBackend.Outcome {
         val r0 = (b["id"] as? String)?.let { recipes.get(it) } ?: return err(404, tr("Recette introuvable"))
         val canon0 = recipes.getCanonical(r0.id) ?: r0
@@ -122,7 +144,16 @@ class WebService(
         val plan = if (rc === r) StepAnalysis.plan(r) else RecipeTranslator.translatePlan(StepAnalysis.plan(rc), r)
         val at = num(b["at"]).let { if (it.isNaN()) 0 else it.toInt().coerceIn(0, 500) }
         val left = num(b["remainingMs"]).let { if (it.isNaN()) 0L else it.toLong().coerceIn(0, 6 * 3_600_000L) }
-        return engine.start(plan, truthy(b["hotBlendOk"]), if (b["screen"] == true) "robot" else "téléphone", k, at, left).toOutcome()
+        val fromScreen = b["screen"] == true
+        // Chauffe lancée à distance : refusée seulement si la **première** étape chauffe, c'est-à-dire
+        // si la chauffe commence avant que quiconque ait pu mettre quelque chose dans le bol. Une
+        // recette qui commence par « verse 80 g de beurre » s'ouvre normalement : le moteur s'arrête
+        // et attend, et la chauffe qui viendra ensuite passera par la règle de l'appareil comme
+        // n'importe quelle autre. Refuser toute recette chauffante de loin fermerait la page
+        // téléphone pour rien.
+        if (!fromScreen && at == 0 && plan.steps.firstOrNull()?.machine?.let { it.tempC > 0 } == true)
+            remoteHeatRefusal(snapshot())?.let { return it }
+        return engine.start(plan, truthy(b["hotBlendOk"]), if (fromScreen) "robot" else "téléphone", k, at, left).toOutcome()
     }
 
     /**
@@ -138,6 +169,9 @@ class WebService(
         val label = str(b["label"]).take(60)
         val text = label.ifEmpty { tr("Réglage manuel") }
         if (!RecipeCleaner.safe(Recipe(id = "manuel", title = "manuel", steps = listOf(Step(text, m))))) return err(400, tr("Réglage hors des limites de sécurité du robot."))
+        // Après la validation du réglage, pour qu'un réglage invalide reste un 400 et non un 409 :
+        // c'est le réglage qui est en cause, pas le bol. Ensuite seulement vient le bol.
+        if (m.tempC > 0) remoteHeatRefusal(s)?.let { return it }
         val plan = CookPlan("manuel", tr("Mode manuel · %s", label.ifEmpty { tr("réglage libre") }), listOf(CookStep(text, m, null, Stop.AUTO, false, 0)), hot, 0)
         return engine.start(plan, truthy(b["hotBlendOk"]), "téléphone").toOutcome()
     }
@@ -157,13 +191,8 @@ class WebService(
         // (écran du robot, recettes, programmes) et plus seulement ici. Même statut 409 qu'avant, même
         // seuil ; ce qui change est qu'elle n'est plus refaite à la main sur un seuil recopié.
         // Le poids annoncé ne prouve plus la charge après une tare : le contrôleur le dit
-        // (`weightProvesLoad`), et la route s'y range au lieu de conclure « vide » d'un zéro fabriqué.
-        SafetyPolicy.checkDryHeatStart(if (s.weightProvesLoad) LoadState.net(s.weightG) else LoadState.UNKNOWN)
-            ?.let { return err(409, it.message) }
-        // Refus propre à la commande **distante**, et non à l'appareil : d'ici personne ne voit le bol,
-        // et un maintien au chaud dure jusqu'à une heure. Tant que le poids ne prouve pas la charge, la
-        // chauffe sans surveillance est refusée ; devant le robot, la même demande passe.
-        if (!s.weightProvesLoad) return err(409, tr("Poids incertain depuis la dernière remise à zéro : relance le maintien au chaud depuis l'écran du robot."))
+        // (`netLoadG`), et la route s'y range au lieu de conclure « vide » d'un zéro fabriqué.
+        remoteHeatRefusal(s)?.let { return it }
         val m = StepMachine(StepProgram.MANUAL, seconds = min * 60, speed = 1, tempC = 60, reverse = true)
         val text = tr("Maintien au chaud à 60 °C")
         if (!RecipeCleaner.safe(Recipe(id = "manuel", title = "manuel", steps = listOf(Step(text, m))))) return err(400, tr("Réglage hors des limites de sécurité du robot."))

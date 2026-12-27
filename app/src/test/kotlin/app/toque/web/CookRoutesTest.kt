@@ -101,12 +101,29 @@ class CookRoutesTest {
      */
     @Test fun warmRefusesAnUnprovenWeightForWantOfEyesOnTheBowl() {
         val t = token()
-        snap = snap.copy(weightG = 0, weightProvesLoad = false); engine.tick(0, snap)
+        snap = snap.copy(weightG = 0, netLoadG = null); engine.tick(0, snap)
         assertEquals(409, post("/api/warm", "{\"minutes\":20}", t).status)
         // et ce n'est pas la règle de chauffe à vide : elle, sur ce poids-là, n'a rien à dire
         assertNull(SafetyPolicy.checkDryHeatStart(LoadState.UNKNOWN))
-        snap = snap.copy(weightG = 600, weightProvesLoad = true); engine.tick(0, snap)
+        snap = snap.copy(weightG = 600, netLoadG = 600); engine.tick(0, snap)
         assertEquals(200, post("/api/warm", "{\"minutes\":20}", t).status)
+    }
+
+    /**
+     * Le trou que la première version de cette règle laissait ouvert : `/api/warm` était gardée, mais
+     * `/api/manual` montait à 130 °C pendant 99 minutes **sans aucune garde de poids**, et
+     * `/api/cook` lançait une recette chauffante de la même façon. La justification écrite pour
+     * `warm` — d'ici personne ne voit le bol — vaut mot pour mot pour elles, et en pire.
+     */
+    @Test fun everyRemoteHeatNeedsAWatchedBowl() {
+        val t = token()
+        // mode manuel chauffant, bol léger : refusé de loin
+        snap = snap.copy(weightG = 80, netLoadG = 80); engine.tick(0, snap)
+        val maigre = post("/api/manual", "{\"program\":\"manuel\",\"seconds\":600,\"speed\":1,\"tempC\":100}", t)
+        assertEquals(409, maigre.status)
+        // le même réglage, bol chargé : accepté
+        snap = snap.copy(weightG = 600, netLoadG = 600); engine.tick(100, snap)
+        assertEquals(200, post("/api/manual", "{\"program\":\"manuel\",\"seconds\":600,\"speed\":1,\"tempC\":100}", t).status)
     }
 
     @Test fun warmIsFixedAndGuarded() {
@@ -115,7 +132,7 @@ class CookRoutesTest {
         assertEquals(400, post("/api/warm", "{\"minutes\":90}", t).status)          // 60 min au plus
         assertEquals(400, post("/api/warm", "{\"minutes\":2}", t).status)
         assertEquals(409, post("/api/warm", "{\"minutes\":20}", t).status)         // bol vide : pas de chauffe à vide
-        snap = snap.copy(weightG = 600, lidOpen = true); engine.tick(0, snap)
+        snap = snap.copy(weightG = 600, netLoadG = 600, lidOpen = true); engine.tick(0, snap)
         assertEquals(409, post("/api/warm", "{\"minutes\":20}", t).status)         // couvercle ouvert
         snap = snap.copy(lidOpen = false, bowlDetected = false); engine.tick(0, snap)
         assertEquals(409, post("/api/warm", "{\"minutes\":20,\"tempC\":130,\"speed\":10}", t).status)   // pas de bol

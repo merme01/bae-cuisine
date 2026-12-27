@@ -94,6 +94,8 @@ class ControllerConfig(
 
 /** Écart toléré pour un poids « stable » (la balance compte de 5 en 5 g). */
 private const val STEADY_G = 5
+/** « Le même poids, autant que la balance puisse en juger » : tolérance de comparaison, en grammes. */
+private const val TARE_SAME_G = 15
 
 /**
  * Cœur de pilotage. Un seul fil d'exécution doit l'appeler (voir [MachineLoop]).
@@ -154,6 +156,17 @@ class MachineController(
      * tort — et la protection reste, partout, plus forte qu'avant, où elle n'existait que sur une route.
      */
     private var tareMayHideContents = false
+    /**
+     * Ce que le zéro de la carte cache, en grammes, cumulé sur les tares que **l'application** a
+     * demandées — elle les demande toutes, `tarePending` est le seul chemin. La carte pèse net et
+     * garde elle-même son décalage ; l'application peut donc le tenir en parallèle et reconstituer
+     * un poids absolu, au lieu de subir son ignorance. Ajouté seulement une fois la tare
+     * **constatée** (cf. [observeTare]), jamais sur la seule intention.
+     */
+    private var tareOffsetG = 0
+    /** Lecture stable juste avant la tare envoyée, et l'instant de l'envoi. `null` hors fenêtre. */
+    private var tareSentNet: Int? = null
+    private var tareSentAt: Long? = null
     private var tarePending = false
     private var tareAskedAt: Long? = null
     /** Poids stable : les capteurs sont sous le robot, un doigt sur l'écran ou le couvercle qu'on ferme pèsent aussi. */
@@ -227,6 +240,7 @@ class MachineController(
             steadyWeight = t.weight
             steadySince = now
         }
+        observeTare(t, now)
 
         when (link) {
             LinkState.OFFLINE, LinkState.LOST -> {
@@ -316,8 +330,13 @@ class MachineController(
         val tare = tarePending
         val frame = codec.encodeTx(wire.operation, wire.speed, wire.temperatureLevel, wire.direction, tare)
         tarePending = false
-        // Tare réellement partie : à partir d'ici, un net nul peut n'être que le zéro qu'elle a déplacé.
-        if (tare && !load().verifiedEmpty) tareMayHideContents = true
+        // Tare réellement partie : jusqu'à ce qu'on ait constaté ce que la carte en a fait, un net nul
+        // peut n'être que le zéro qu'elle vient de déplacer.
+        if (tare) {
+            tareSentNet = steadyWeight
+            tareSentAt = clock.nowMs()
+            if (!load().verifiedEmpty) tareMayHideContents = true
+        }
         lastWire = wire
         txFrames++
         lastTxHex = hex(frame)
@@ -392,10 +411,55 @@ class MachineController(
 
     /** Jamais de chauffe à l'aveugle : sans bol, ou avec une sonde dont on n'a encore jamais vu de mesure. */
     /**
-     * Ce que l'on sait de la charge du bol, pour la règle de chauffe à vide. Sans aucun échantillon,
-     * [LoadState.UNKNOWN] : la règle se tait plutôt que de refuser sur une ignorance.
+     * Ce que la carte a fait de la tare qu'on vient de lui envoyer. On le **constate**, on ne le
+     * suppose pas, et c'est ce constat qui rend le poids de nouveau exploitable.
+     *
+     * Une fois la lecture redevenue stable : retombée à zéro, la carte a taré, et ce qu'elle cache
+     * est exactement le net d'avant — il s'ajoute à [tareOffsetG] et le poids absolu redevient
+     * calculable. Inchangée, elle a ignoré la demande, donc rien n'a été effacé. Tout autre poids :
+     * quelque chose a bougé entretemps, et l'ignorance reste honnête.
+     *
+     * **Le bol doit être présent.** Sans lui, la balance du Connect lit ≈ −1650 g, ce qu'aucune des
+     * deux branches ne confondrait avec un zéro ; la condition est là pour que cela reste vrai si
+     * la lecture à vide changeait.
      */
-    private fun load(): LoadState = latest?.let { LoadState.net(it.weight) } ?: LoadState.UNKNOWN
+    private fun observeTare(t: Telemetry, now: Long) {
+        val sentAt = tareSentAt ?: return
+        val before = tareSentNet ?: return
+        if (!t.bowlPresent) { tareSentAt = null; tareSentNet = null; return }
+        if (now - sentAt < config.tareSteadyMs || now - steadySince < config.tareSteadyMs) return
+        tareSentAt = null
+        tareSentNet = null
+        val w = steadyWeight
+        when {
+            // Rien à remettre à zéro : la demande n'a rien pu effacer.
+            Math.abs(before) <= TARE_SAME_G -> tareMayHideContents = false
+            // Demande ignorée : la lecture n'a pas bougé.
+            Math.abs(w - before) <= TARE_SAME_G -> tareMayHideContents = false
+            // La carte a taré : ce qu'elle cache, c'est le net d'avant.
+            Math.abs(w) <= TARE_SAME_G -> {
+                tareOffsetG += before
+                tareMayHideContents = false
+            }
+            else -> Unit   // autre chose a bougé : on reste dans l'ignorance
+        }
+    }
+
+    /**
+     * Ce que l'on sait de la charge du bol, pour la règle de chauffe à vide.
+     *
+     * Le poids n'est rendu que si la balance **dit elle-même** qu'elle va bien : `scaleState` vaut
+     * `"normal"`. Une cellule de pesée en panne ou débranchée répond `"not_available"` avec un poids
+     * de 0, et la croire rendrait le robot incapable de chauffer quoi que ce soit, pour toujours, en
+     * annonçant « le bol est vide » — ce qui envoie chercher le problème au mauvais endroit. En
+     * `"overload"` ou `"calibration"`, la valeur n'est pas non plus une mesure de ce qu'il y a dans
+     * le bol. Dans tous ces cas, et sans aucun échantillon, [LoadState.UNKNOWN] : la règle se tait
+     * plutôt que de refuser sur une ignorance.
+     */
+    private fun load(): LoadState {
+        val t = latest ?: return LoadState.UNKNOWN
+        return if (t.scaleState == "normal") LoadState.net(t.weight + tareOffsetG) else LoadState.UNKNOWN
+    }
 
     /**
      * Le même poids, pour la seule règle de chauffe à vide : une tare qui a pu effacer du contenu rend le
@@ -730,7 +794,7 @@ class MachineController(
             rpm = t?.actualRpm ?: 0,
             speedLevel = t?.actualSpeedLevel ?: 0,
             weightG = t?.weight ?: 0,
-            weightProvesLoad = !tareMayHideContents,
+            netLoadG = loadForDryHeat().netWeightG,
             scaleStable = t?.scaleStable ?: false,
             scaleState = t?.androidScaleState ?: "",
             lidOpen = t?.lidOpen ?: false,

@@ -18,12 +18,15 @@ data class Snapshot(
     val speedLevel: Int = 0,
     val weightG: Int = 0,
     /**
-     * Le poids annoncé prouve-t-il ce qu'il y a dans le bol ? Faux après une tare qui a pu effacer du
-     * contenu de la lecture : le poids reste affiché — il est juste — mais un zéro ne dit plus « bol
-     * vide ». Les lecteurs qui concluent « vide » d'un zéro doivent regarder ce champ ; ceux qui
-     * affichent ou suivent une différence n'en ont pas besoin.
+     * Ce qu'il y a **dans le bol**, en grammes, ou `null` quand on l'ignore.
+     *
+     * À ne pas confondre avec [weightG], qui est la lecture de la balance telle qu'elle s'affiche :
+     * après une remise à zéro, elle repart de 0 pour peser un ajout, alors que le bol contient
+     * toujours ce qu'on y avait mis. Les deux sont justes, et répondent à deux questions. Celui-ci
+     * est le seul à utiliser pour conclure « le bol est vide » ; `null` veut dire qu'on ne sait pas,
+     * et surtout pas que le bol est vide.
      */
-    val weightProvesLoad: Boolean = true,
+    val netLoadG: Int? = null,
     val scaleStable: Boolean = false,
     val scaleState: String = "",
     val lidOpen: Boolean = false,
@@ -67,12 +70,17 @@ data class Snapshot(
     val busy: Boolean get() = running || state == JobState.PAUSED || turboActive
     val hot: Boolean get() = hasSample && actualTempC >= Limits.HOT_C
 
-    fun toMap(): Map<String, Any> = linkedMapOf(
+    /**
+     * `Any?` et non `Any` : [netLoadG] est nul quand le poids est inconnu, et cette absence doit
+     * voyager. Les sérialiseurs sautent la valeur nulle (cf. `Ipc.snapshotToBundle`), si bien que la
+     * clé manque à l'arrivée — et [fromMap] relit une clé manquante comme « inconnu », pas comme zéro.
+     */
+    fun toMap(): Map<String, Any?> = linkedMapOf(
         "link" to link.name, "transportName" to transportName, "transportUp" to transportUp,
         "faultCode" to faultCode, "faultMessage" to faultMessage, "hasSample" to hasSample,
         "sampleAgeMs" to sampleAgeMs, "actualTempC" to actualTempC, "targetTempC" to targetTempC,
         "rpm" to rpm, "speedLevel" to speedLevel, "weightG" to weightG,
-        "weightProvesLoad" to weightProvesLoad, "scaleStable" to scaleStable,
+        "netLoadG" to netLoadG, "scaleStable" to scaleStable,
         "scaleState" to scaleState, "lidOpen" to lidOpen, "bowlDetected" to bowlDetected,
         "motorOn" to motorOn, "heaterOn" to heaterOn, "boardErrorCode" to boardErrorCode,
         "firmware" to firmware, "rxHex" to rxHex, "jobActive" to jobActive, "jobKind" to jobKind,
@@ -98,7 +106,9 @@ data class Snapshot(
                 faultCode = s("faultCode"), faultMessage = s("faultMessage"), hasSample = b("hasSample"),
                 sampleAgeMs = l("sampleAgeMs"), actualTempC = i("actualTempC"), targetTempC = i("targetTempC"),
                 rpm = i("rpm"), speedLevel = i("speedLevel"), weightG = i("weightG"),
-                weightProvesLoad = m["weightProvesLoad"] != false, scaleStable = b("scaleStable"),
+                // Clé absente : poids inconnu, pas « poids nul ». Une sérialisation incomplète doit faire
+                // taire la règle, jamais lui faire croire que le bol est vide.
+                netLoadG = (m["netLoadG"] as? Number)?.toInt(), scaleStable = b("scaleStable"),
                 scaleState = s("scaleState"), lidOpen = b("lidOpen"), bowlDetected = b("bowlDetected"),
                 motorOn = b("motorOn"), heaterOn = b("heaterOn"), boardErrorCode = i("boardErrorCode"),
                 firmware = i("firmware"), rxHex = s("rxHex"), jobActive = b("jobActive"), jobKind = s("jobKind"),

@@ -78,6 +78,32 @@ class Bench(config: ControllerConfig = ControllerConfig()) {
 class ControllerTest {
 
     /**
+     * La faille que la première version laissait béante : peser deux ingrédients l'un après l'autre
+     * — « Zéro », 300 g de farine, « Zéro » à nouveau pour le sucre — armait `tareMayHideContents`
+     * et **rien ne le désarmait jamais**. Le bol ensuite réellement vidé et reposé, la chauffe à
+     * vide n'était plus refusée du tout, jusqu'au redémarrage de l'appli.
+     *
+     * Maintenant l'appli tient le décalage qu'elle a elle-même demandé : la carte a taré, le net
+     * redevient calculable, et la règle remord.
+     */
+    @Test fun aTareIsAccountedForSoTheGuardComesBack() {
+        val b = Bench().ready().loaded(300)
+        assertTrue("bol chargé", b.snap.weightG > Limits.EMPTY_BOWL_G)
+        b.c.tare()
+        b.step(5_000)
+        assertEquals("la carte a taré : la lecture retombe à zéro", 0, b.snap.weightG)
+        // le décalage est connu, donc le bol n'est PAS vu comme vide : il contient toujours 300 g
+        assertTrue("un bol plein taré n'est pas vide",
+            !b.c.startJob(Programs.manual(1, 13, Direction.CLOCKWISE, 60_000)).has(SafetyPolicy.DRY_HEAT))
+        b.c.stop(); b.step(6_000); b.c.clearFinished()
+        // bol réellement vidé : la lecture descend de 300 g sous le zéro taré, l'absolu revient à 0
+        b.board.contentWeightG = 0
+        b.step(3_000)
+        assertTrue("bol vidé après une tare : la chauffe doit redevenir refusée",
+            b.c.startJob(Programs.manual(1, 13, Direction.CLOCKWISE, 60_000)).has(SafetyPolicy.DRY_HEAT))
+    }
+
+    /**
      * **Un zéro fabriqué par une tare n'est pas une mesure de bol vide.** Sur le Connect la carte pèse
      * net et garde elle-même le décalage : 800 g de soupe, un appui sur « Zéro » pour peser un ajout, et
      * le net retombe à 0 g sur un bol plein. La règle se tait alors, comme devant n'importe quel poids
@@ -94,7 +120,12 @@ class ControllerTest {
         assertTrue(v.message, v.ok)
         // Et le verdict est **publié**, pour que la route distante s'y range au lieu de le refaire sur
         // `weightG` : les deux questions sont distinctes, le poids reste annoncé, il ne prouve plus rien.
-        assertFalse("mais il ne prouve plus rien pour la chauffe à vide", b.snap.weightProvesLoad)
+        // Et le net absolu est publié : la lecture affichée repart de zéro pour peser l'ajout, mais
+        // le bol contient toujours ses 800 g, et c'est ce chiffre-là que la règle consulte.
+        // À la tolérance de la balance près : le décalage retenu est la lecture **réelle** à
+        // l'instant de la tare, pas la consigne du banc d'essai.
+        val net = b.snap.netLoadG
+        assertTrue("le net absolu survit à la tare : $net", net != null && Math.abs(net - 800) <= 15)
     }
 
     /**
@@ -198,14 +229,37 @@ class ControllerTest {
         assertTrue(b.c.startJob(Programs.toast(120_000)).has(SafetyPolicy.DRY_HEAT))
     }
 
-    /** La règle elle-même, hors contrôleur : un seuil, et le silence sur l'inconnu. */
-    @Test fun dryHeatRuleIsAThresholdOnKnownNetWeightOnly() {
-        assertEquals(150, Limits.MIN_HEAT_LOAD_G)
+    /**
+     * La règle elle-même, hors contrôleur : « le bol est-il vide » se juge sur un zéro, pas sur un
+     * seuil de recette. Un bol vide pèse zéro ; 80 g de beurre à fondre, ce n'est pas un bol vide.
+     */
+    @Test fun dryHeatRuleIsAZeroAndNotARecipeThreshold() {
+        assertEquals(15, Limits.EMPTY_BOWL_G)
         assertTrue(SafetyPolicy.checkDryHeatStart(LoadState.net(0)) != null)
-        assertTrue(SafetyPolicy.checkDryHeatStart(LoadState.net(149)) != null)
+        assertTrue(SafetyPolicy.checkDryHeatStart(LoadState.net(15)) != null)
         assertEquals(SafetyPolicy.DRY_HEAT, SafetyPolicy.checkDryHeatStart(LoadState.net(0))!!.code)
-        assertEquals(null, SafetyPolicy.checkDryHeatStart(LoadState.net(150)))
+        assertEquals(null, SafetyPolicy.checkDryHeatStart(LoadState.net(16)))
         assertEquals(null, SafetyPolicy.checkDryHeatStart(LoadState.UNKNOWN))
+    }
+
+    /**
+     * La régression que cette règle avait introduite, et qui ne doit pas revenir : fondre 80 g de
+     * beurre, 100 g de chocolat, rissoler un oignon dans deux cuillères d'huile. Le seuil de 150 g
+     * refusait tout cela **depuis l'écran du robot**, sans aucune porte de sortie, alors que rien de
+     * tout cela n'est une chauffe à vide. Il reste en vigueur pour les commandes à distance, où
+     * personne ne regarde le bol (`WebService`).
+     */
+    @Test fun dryHeatAllowsASmallButRealLoad() {
+        val b = Bench().ready()
+        // 25 g et non 16 : la balance simulée converge de façon asymptotique, et 16 g se lit encore
+        // 15 g après une seconde. La frontière exacte est éprouvée sur la règle elle-même, ci-dessus.
+        for (grams in listOf(25, 80, 100, 149)) {
+            b.board.contentWeightG = grams
+            b.step(2_000)
+            val v = b.c.startJob(Programs.manual(1, 13, Direction.CLOCKWISE, 60_000))
+            assertTrue("$grams g refusés : " + v.message, v.ok)
+            b.c.stop(); b.step(6_000); b.c.clearFinished()
+        }
     }
 
     @Test fun armsThenAcceptsAManualJobAndFinishes() {

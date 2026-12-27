@@ -66,7 +66,7 @@ data class JobSpec(
  */
 data class LoadState(val netWeightG: Int? = null) {
     /** Bol dont on sait — mesure à l'appui — qu'il n'a pas de quoi absorber une chauffe. */
-    val verifiedEmpty: Boolean get() = netWeightG != null && netWeightG < Limits.MIN_HEAT_LOAD_G
+    val verifiedEmpty: Boolean get() = netWeightG != null && netWeightG <= Limits.EMPTY_BOWL_G
 
     companion object {
         /** Poids net non connu : la règle se tait (cf. KDoc de la classe). */
@@ -85,9 +85,27 @@ object Limits {
     const val MAX_SPEED_KNEAD = 4
     const val HOT_C = 60
     /**
-     * Charge minimale pour démarrer une chauffe, en grammes. En deçà, le bol est tenu pour vide :
-     * la résistance chaufferait à sec. Le seuil était déjà celui de la route `/api/warm` de l'appli
-     * téléphone ; il devient celui de l'appareil, quelle que soit l'origine de la chauffe.
+     * Charge au-dessous de laquelle le bol est tenu pour **vide**, en grammes.
+     *
+     * C'est un zéro, pas un seuil de recette : un bol vide pèse zéro, et la seule marge nécessaire
+     * est le bruit propre de la balance — la même tolérance que `TARE_SAME_G` dans le contrôleur,
+     * qui sert déjà à dire « le même poids, autant que la balance puisse en juger ». Rien n'est
+     * inventé ici : au-dessus de ce bruit, il y a quelque chose dans le bol.
+     *
+     * Ne pas confondre avec [MIN_HEAT_LOAD_G], qui est tout autre chose.
+     */
+    const val EMPTY_BOWL_G = 15
+
+    /**
+     * Charge minimale exigée pour démarrer une chauffe **commandée à distance**, en grammes.
+     *
+     * Ce n'est pas une règle de l'appareil mais de la commande sans témoin : d'ici personne ne voit
+     * le bol, et un maintien au chaud dure jusqu'à une heure. Le seuil est celui que la route
+     * `/api/warm` appliquait déjà avant que la règle de chauffe à vide existe, et il y reste.
+     *
+     * Devant le robot, c'est [EMPTY_BOWL_G] qui tranche : fondre 80 g de beurre n'est pas une
+     * chauffe à vide, et le refuser là où l'utilisateur a les yeux sur le bol ne protège de rien
+     * tout en empêchant de cuisiner.
      */
     const val MIN_HEAT_LOAD_G = 150
     const val MAX_MS_HIGH_SPEED = 15 * 60_000L    // vitesse > 6
@@ -214,7 +232,7 @@ object SafetyPolicy {
      */
     fun checkDryHeatStart(load: LoadState): Violation? =
         if (!load.verifiedEmpty) null
-        else Violation(DRY_HEAT, tr("Le bol semble vide : pas de chauffe à vide (%d g minimum).", Limits.MIN_HEAT_LOAD_G))
+        else Violation(DRY_HEAT, tr("Le bol est vide : il n'y a rien à chauffer."))
 
 
     fun formatDuration(ms: Long): String {
