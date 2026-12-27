@@ -10,6 +10,8 @@ import app.toque.core.i18n.tr
 import app.toque.core.json.list
 import app.toque.core.json.obj
 import app.toque.core.machine.Accessory
+import app.toque.core.machine.LoadState
+import app.toque.core.machine.SafetyPolicy
 import app.toque.core.machine.Snapshot
 import app.toque.core.recipes.Ingredient
 import app.toque.core.recipes.IngredientGroup
@@ -151,7 +153,10 @@ class WebService(
         val s = snapshot()
         if (!s.bowlDetected) return err(409, tr("Mets le bol en place."))
         if (s.lidOpen) return err(409, tr("Ferme le couvercle avant de démarrer."))
-        if (s.weightG < 150) return err(409, tr("Le bol semble vide : pas de chauffe à vide (150 g minimum)."))
+        // Chauffe à vide : la règle commune de `Safety.kt`, qui vaut désormais pour toutes les origines
+        // (écran du robot, recettes, programmes) et plus seulement ici. Même statut 409 qu'avant, même
+        // seuil ; ce qui change est qu'elle n'est plus refaite à la main sur un seuil recopié.
+        SafetyPolicy.checkDryHeatStart(LoadState.net(s.weightG))?.let { return err(409, it.message) }
         val m = StepMachine(StepProgram.MANUAL, seconds = min * 60, speed = 1, tempC = 60, reverse = true)
         val text = tr("Maintien au chaud à 60 °C")
         if (!RecipeCleaner.safe(Recipe(id = "manuel", title = "manuel", steps = listOf(Step(text, m))))) return err(400, tr("Réglage hors des limites de sécurité du robot."))

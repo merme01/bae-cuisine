@@ -57,6 +57,25 @@ data class JobSpec(
     val hotBlendConfirmed: Boolean = false,
 )
 
+/**
+ * Ce que l'on sait de la charge du bol, pour la règle de chauffe à vide.
+ *
+ * Ignorer le poids vaut « on ne sait pas », et le mode sûr est alors de **ne pas refuser** : un refus
+ * fondé sur l'ignorance n'empêche aucun dégât et interdirait de cuisiner. La règle ne tranche donc que
+ * sur un poids net connu.
+ */
+data class LoadState(val netWeightG: Int? = null) {
+    /** Bol dont on sait — mesure à l'appui — qu'il n'a pas de quoi absorber une chauffe. */
+    val verifiedEmpty: Boolean get() = netWeightG != null && netWeightG < Limits.MIN_HEAT_LOAD_G
+
+    companion object {
+        /** Poids net non connu : la règle se tait (cf. KDoc de la classe). */
+        val UNKNOWN = LoadState(null)
+        /** Poids net connu, bol déduit. */
+        fun net(grams: Int) = LoadState(grams)
+    }
+}
+
 /** Raison précise d'un refus, affichable telle quelle. */
 data class Violation(val code: String, val message: String)
 
@@ -65,6 +84,12 @@ object Limits {
     const val MAX_SPEED_REVERSE = 3
     const val MAX_SPEED_KNEAD = 4
     const val HOT_C = 60
+    /**
+     * Charge minimale pour démarrer une chauffe, en grammes. En deçà, le bol est tenu pour vide :
+     * la résistance chaufferait à sec. Le seuil était déjà celui de la route `/api/warm` de l'appli
+     * téléphone ; il devient celui de l'appareil, quelle que soit l'origine de la chauffe.
+     */
+    const val MIN_HEAT_LOAD_G = 150
     const val MAX_MS_HIGH_SPEED = 15 * 60_000L    // vitesse > 6
     const val MAX_MS_DEFAULT = 99 * 60_000L
     const val MAX_MS_KNEAD = 120_000L
@@ -167,6 +192,30 @@ object SafetyPolicy {
     }
 
     const val HOT_BLEND = "hot_blend"
+    const val DRY_HEAT = "dry_heat"
+
+    /**
+     * Chauffe à vide : refus de **démarrer** une chauffe sur un bol dont la mesure dit qu'il est vide.
+     *
+     * Règle de l'appareil, et non d'une origine : elle valait jusqu'ici pour la seule route `/api/warm`
+     * de l'appli téléphone, si bien qu'une recette ou l'écran du robot pouvaient lancer la même chauffe
+     * sur le même bol vide. Elle est ici au seul endroit que toutes les origines traversent.
+     *
+     * **Au démarrage seulement, et c'est délibéré.** Elle n'est pas dans [checkSetting], qui est rejoué
+     * à chaque changement de phase et à chaque reprise : une sauce qui réduit pendant 40 minutes passe
+     * sous les 150 g sans rien faire d'anormal, et couper la chauffe en pleine phase serait une panne
+     * fabriquée — pire à gérer que la réduction elle-même, puisque l'utilisateur a les yeux sur une
+     * cuisson qu'il a lancée. En revanche une chauffe qui *commence* à vide ne doit jamais commencer.
+     * Les appels sont donc placés aux seuls instants où une chauffe démarre : `startJob`, et un réglage
+     * qui **introduit** la chauffe en cours de route (`adjust`). **Pas à la reprise après pause** : ce
+     * site est écarté exprès, la reprise la plus fréquente suivant une ouverture de couvercle, et un
+     * refus y enfermerait précisément la réduction que la règle ne doit pas tuer. Ne pas « réparer »
+     * cette absence : un essai l'interdit (`dryHeatGatesTheStartAndNeverInterruptsACook`).
+     */
+    fun checkDryHeatStart(load: LoadState): Violation? =
+        if (!load.verifiedEmpty) null
+        else Violation(DRY_HEAT, tr("Le bol semble vide : pas de chauffe à vide (%d g minimum).", Limits.MIN_HEAT_LOAD_G))
+
 
     fun formatDuration(ms: Long): String {
         val s = ms / 1000

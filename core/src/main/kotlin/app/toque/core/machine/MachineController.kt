@@ -369,6 +369,16 @@ class MachineController(
     private fun actualTemp(): Int? = latest?.actualTemperature
 
     /** Jamais de chauffe à l'aveugle : sans bol, ou avec une sonde dont on n'a encore jamais vu de mesure. */
+    /**
+     * Ce que l'on sait de la charge du bol, pour la règle de chauffe à vide. Sans aucun échantillon,
+     * [LoadState.UNKNOWN] : la règle se tait plutôt que de refuser sur une ignorance.
+     */
+    private fun load(): LoadState = latest?.let { LoadState.net(it.weight) } ?: LoadState.UNKNOWN
+
+    /** Refus de démarrer une chauffe sur un bol mesuré vide. Vide quand rien n'est à reprocher. */
+    private fun dryHeatCheck(): List<Violation> =
+        SafetyPolicy.checkDryHeatStart(load())?.let { listOf(it) } ?: emptyList()
+
     private fun probeCheck(): List<Violation> {
         val t = latest ?: return emptyList()
         if (!t.bowlPresent) return listOf(Violation("bowl", tr("Bol non détecté")))
@@ -385,7 +395,7 @@ class MachineController(
         if (turboStartedAt != null) return Verdict.refuse("busy", tr("Turbo en cours"))
         val v = ArrayList(baseChecks(now))
         v += SafetyPolicy.checkJob(spec, actualTemp())
-        if (spec.phases.any { it.setting.heated }) v += probeCheck()
+        if (spec.phases.any { it.setting.heated }) { v += probeCheck(); v += dryHeatCheck() }
         if (v.isNotEmpty()) return Verdict.refuse(v)
         job = ActiveJob(spec, now)
         return Verdict.OK
@@ -460,6 +470,8 @@ class MachineController(
         )
         val v = ArrayList(SafetyPolicy.checkJob(spec, actualTemp()))
         if (s.heated) v += probeCheck()
+        // Seulement si ce réglage *introduit* la chauffe : voir le KDoc de SafetyPolicy.checkDryHeatStart.
+        if (s.heated && !old.heated) v += dryHeatCheck()
         if (newTotal < j.totalElapsed + 1_000) v += Violation("past", tr("Durée déjà écoulée"))
         if (v.isNotEmpty()) return Verdict.refuse(v)
         j.spec = spec

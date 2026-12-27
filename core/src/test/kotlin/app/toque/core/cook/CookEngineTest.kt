@@ -306,6 +306,10 @@ class CookEngineTest {
     }
 
     private fun heat(x: EngineBench) {
+        // Il faut d'abord quelque chose à chauffer : la règle de chauffe à vide refuse de démarrer une
+        // chauffe sur un bol mesuré vide (`SafetyPolicy.checkDryHeatStart`).
+        x.b.board.contentWeightG = 600
+        x.run(1_000)
         // contenu chauffé à 100 °C par le contrôleur lui-même (la base simulée monte de 0,8 °C/s)
         assertTrue(x.b.c.startJob(app.toque.core.machine.Programs.manual(1, 13, app.toque.core.protocol.Direction.CLOCKWISE, 90_000)).ok)
         assertTrue(x.until(95_000) { x.b.snap.state == JobState.FINISHED })

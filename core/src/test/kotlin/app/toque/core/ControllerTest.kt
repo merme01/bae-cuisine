@@ -1,5 +1,7 @@
 package app.toque.core
 
+import app.toque.core.machine.Limits
+import app.toque.core.machine.LoadState
 import app.toque.core.machine.Accessory
 import app.toque.core.machine.Clock
 import app.toque.core.machine.ControllerConfig
@@ -64,11 +66,115 @@ class Bench(config: ControllerConfig = ControllerConfig()) {
         return this
     }
 
+    fun loaded(grams: Int = 600): Bench {
+        board.contentWeightG = grams
+        step(1_000)
+        return this
+    }
     val snap get() = c.snapshot()
     fun lastOp() = tx.last()[1]
 }
 
 class ControllerTest {
+
+    /**
+     * Bol chargé : de quoi absorber une chauffe. Sans cela la règle de chauffe à vide refuse tout
+     * démarrage chauffant (`SafetyPolicy.checkDryHeatStart`), le Connect annonçant un poids net
+     * **connu** dès la première trame. Les essais qui veulent chauffer versent donc d'abord.
+     */
+    /** Un réglage chauffant pour chaque origine : écran manuel, programmes, étape de recette. */
+    private fun heatingSpecs() = listOf(
+        // écran du robot / ManualScreen / mode manuel du téléphone
+        Programs.manual(1, 13, Direction.CLOCKWISE, 60_000),
+        // programmes prédéfinis
+        Programs.steam(60_000),
+        Programs.toast(70_000),
+        // étape de recette : plusieurs phases, la chauffe n'étant pas forcément la première
+        JobSpec(
+            JobKind.MANUAL, "étape de recette",
+            listOf(
+                Phase(Setting(Operation.STANDARD, 2, 0, Direction.CLOCKWISE), 5_000),
+                Phase(Setting(Operation.STANDARD, 1, 13, Direction.CLOCKWISE), 55_000),
+            ),
+            60_000, cyclic = false,
+        ),
+    )
+
+    /**
+     * Bol mesuré vide : **aucune** origine ne démarre une chauffe. Le Connect annonce un poids net dès
+     * la première trame, la règle y a donc toujours de quoi juger.
+     */
+    @Test fun dryHeatIsRefusedFromEveryOrigin() {
+        val b = Bench().ready()
+        assertEquals(0, b.snap.weightG)
+        for (spec in heatingSpecs()) {
+            val v = b.c.startJob(spec)
+            assertTrue("${spec.label} : " + v.message, v.has(SafetyPolicy.DRY_HEAT))
+        }
+        // et le même robot, bol chargé, les accepte toutes
+        b.loaded()
+        for (spec in heatingSpecs()) {
+            val v = b.c.startJob(spec)
+            assertTrue("${spec.label} : " + v.message, v.ok)
+            b.c.stop(); b.step(6_000); b.c.clearFinished()
+        }
+    }
+
+    /** La règle ne vise que la chauffe : un mixage à froid sur un bol vide reste permis. */
+    @Test fun dryHeatLeavesColdWorkAlone() {
+        val b = Bench().ready()
+        assertEquals(0, b.snap.weightG)
+        assertTrue(b.c.startJob(Programs.manual(4, 0, Direction.CLOCKWISE, 10_000)).ok)
+        b.c.stop(); b.step(6_000); b.c.clearFinished()
+        assertTrue(b.c.startJob(Programs.knead(45_000)).ok)
+    }
+
+    /** Chauffe ajoutée en cours de route : c'est un démarrage de chauffe, donc la règle s'applique. */
+    @Test fun dryHeatIsRefusedWhenHeatIsAddedMidJob() {
+        val b = Bench().ready()
+        assertTrue(b.c.startJob(Programs.manual(2, 0, Direction.CLOCKWISE, 300_000)).ok)
+        b.step(2_000)
+        assertTrue(b.c.adjust(temperatureLevel = 13).has(SafetyPolicy.DRY_HEAT))
+        b.loaded()
+        assertTrue(b.c.adjust(temperatureLevel = 13).ok)
+    }
+
+    /**
+     * La règle garde le **démarrage**, pas la cuisson : une sauce qui réduit sous les 150 g ne doit pas
+     * voir sa chauffe coupée, ni au changement de phase, ni au réglage, ni à la reprise après couvercle.
+     */
+    @Test fun dryHeatGatesTheStartAndNeverInterruptsACook() {
+        val b = Bench().ready().loaded()
+        assertTrue(b.c.startJob(Programs.toast(120_000)).ok)   // cyclique : les phases s'enchaînent
+        b.step(3_000)
+        b.board.contentWeightG = 0                              // tout s'est évaporé
+        b.step(40_000)
+        assertEquals("la cuisson continue", JobState.RUNNING.name, b.snap.jobState)
+        assertEquals(0, b.snap.weightG)
+        // couvercle ouvert puis refermé : la reprise ne doit pas enfermer l'utilisateur
+        b.board.lidOpen = true
+        b.step(500)
+        assertEquals(JobState.PAUSED.name, b.snap.jobState)
+        b.board.lidOpen = false
+        b.step(500)
+        val v = b.c.resume()
+        assertTrue(v.message, v.ok)
+        b.step(2_000)
+        assertEquals(JobState.RUNNING.name, b.snap.jobState)
+        // en revanche, repartir de zéro sur ce bol-là est refusé
+        b.c.stop(); b.step(6_000); b.c.clearFinished()
+        assertTrue(b.c.startJob(Programs.toast(120_000)).has(SafetyPolicy.DRY_HEAT))
+    }
+
+    /** La règle elle-même, hors contrôleur : un seuil, et le silence sur l'inconnu. */
+    @Test fun dryHeatRuleIsAThresholdOnKnownNetWeightOnly() {
+        assertEquals(150, Limits.MIN_HEAT_LOAD_G)
+        assertTrue(SafetyPolicy.checkDryHeatStart(LoadState.net(0)) != null)
+        assertTrue(SafetyPolicy.checkDryHeatStart(LoadState.net(149)) != null)
+        assertEquals(SafetyPolicy.DRY_HEAT, SafetyPolicy.checkDryHeatStart(LoadState.net(0))!!.code)
+        assertEquals(null, SafetyPolicy.checkDryHeatStart(LoadState.net(150)))
+        assertEquals(null, SafetyPolicy.checkDryHeatStart(LoadState.UNKNOWN))
+    }
 
     @Test fun armsThenAcceptsAManualJobAndFinishes() {
         val b = Bench()
@@ -112,7 +218,7 @@ class ControllerTest {
     }
 
     @Test fun lidOpeningPausesAndNothingRestartsAlone() {
-        val b = Bench().ready()
+        val b = Bench().ready().loaded()
         b.c.startJob(Programs.manual(3, 13, Direction.CLOCKWISE, 60_000))
         b.step(5_000)
         val before = b.snap.elapsedMs
@@ -198,7 +304,7 @@ class ControllerTest {
     }
 
     @Test fun toastAlternatesWithoutStopping() {
-        val b = Bench().ready()
+        val b = Bench().ready().loaded()
         assertTrue(b.c.startJob(Programs.toast(70_000)).ok)
         b.step(40_000)
         val toast = b.tx.filter { it[1] == Operation.TOAST.wire }
@@ -208,7 +314,7 @@ class ControllerTest {
     }
 
     @Test fun hotContentNeedsConfirmationAndRampsSlowly() {
-        val b = Bench().ready()
+        val b = Bench().ready().loaded()
         b.c.startJob(Programs.manual(1, 13, Direction.CLOCKWISE, 300_000))
         b.step(200_000)
         assertTrue(b.snap.actualTempC >= 60)
@@ -250,7 +356,7 @@ class ControllerTest {
 
     /** Un réglage rapide qui suit une chauffe dans la même série redemande la confirmation « contenu chaud ». */
     @Test fun chainPausesBeforeBlendingHotContents() {
-        val b = Bench().ready()
+        val b = Bench().ready().loaded()
         val phases = listOf(
             Phase(Setting(Operation.STANDARD, 1, 13, Direction.CLOCKWISE), 250_000),
             Phase(Setting(Operation.STANDARD, 7, 0, Direction.CLOCKWISE), 10_000),
@@ -280,7 +386,7 @@ class ControllerTest {
     }
 
     @Test fun turboRules() {
-        val b = Bench().ready()
+        val b = Bench().ready().loaded()
         assertTrue(b.c.turboPress().ok)
         b.step(5_000)
         val turbo = b.tx.count { it[1] == Operation.TURBO.wire }
@@ -335,7 +441,7 @@ class ControllerTest {
     }
 
     @Test fun steamDoesNotSpinTheBlade() {
-        val b = Bench().ready()
+        val b = Bench().ready().loaded()
         assertTrue(b.c.startJob(Programs.steam(60_000)).ok)
         b.step(10_000)
         val steam = b.tx.filter { it[1] == Operation.STEAM.wire }
@@ -346,7 +452,7 @@ class ControllerTest {
 
     /** Sans bol détecté : le moteur seul reste permis (réglage), jamais la chauffe. */
     @Test fun neverHeatsWithoutTheBowl() {
-        val b = Bench().ready()
+        val b = Bench().ready().loaded()
         b.board.bowlPresent = false
         b.step(500)
         val hot = Programs.manual(1, 5, Direction.CLOCKWISE, 30_000)
@@ -384,7 +490,7 @@ class ControllerTest {
     @Test fun probeMustHaveBeenSeenAliveOnce() {
         val b = Bench()
         b.board.coldReadsZero = true
-        b.ready()
+        b.ready().loaded()
         val hot = Programs.manual(1, 5, Direction.CLOCKWISE, 30_000)
         assertTrue(b.c.startJob(hot).has("probe"))
         b.board.coldReadsZero = false   // eau chaude versée : la sonde répond
@@ -396,7 +502,9 @@ class ControllerTest {
         // Après redémarrage : si probeSeen vient des préférences persistées, la chauffe est autorisée même bol froid (0 °C).
         val rebooted = Bench(ControllerConfig(probeSeen = true))
         rebooted.board.coldReadsZero = true
-        rebooted.ready()
+        // `.loaded()` en plus : la garde « pas de chauffe à vide » refuserait la première et
+        // masquerait ce que ce test veut montrer. La garde n'est pas relâchée pour autant.
+        rebooted.ready().loaded()
         assertTrue(rebooted.c.startJob(hot).ok)
     }
 
