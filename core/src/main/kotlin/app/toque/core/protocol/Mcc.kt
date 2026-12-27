@@ -55,36 +55,39 @@ enum class Operation(val wire: Int) {
  * Une trame d'état reçue de la base, décodée sans interprétation supplémentaire.
  *
  * Les champs propres au Connect (`targetRpm`, `actualRpm`, `scaleStateRaw`, `calibrationStep`,
- * `extendedState`, `unknownByte24`) restent présents ; une base qui ne les donne pas les laisse à zéro.
+ * `extendedState`, `unknownByte24`, `motorHeaterState`, `scaleStable`, `androidErrorCode`) restent
+ * présents, avec une valeur par défaut neutre : une base qui ne les donne pas (le Smart) les laisse
+ * à zéro au lieu de les énumérer. `scaleStable` reste à faux, la valeur prudente.
  */
 class Telemetry(
     val raw: ByteArray,
     val status: Int,
-    val motorHeaterState: Int,
     val motorOn: Boolean,
     val heaterOn: Boolean,
-    val scaleStable: Boolean,
     val direction: Direction,
     val errorDetected: Boolean,
     val errorCode: Int,
-    val androidErrorCode: Int,
     val aboveTargetTemperature: Boolean,
     val bowlNtcDetected: Boolean,
     val lidOpen: Boolean,
-    val extendedState: Int,
     val targetSpeedLevel: Int,
-    val targetRpm: Int,
-    val actualRpm: Int,
     val targetTemperatureLevel: Int,
     val targetTemperature: Int,
     val actualTemperature: Int,
     val weight: Int,
     val firmwareVersion: Int,
-    val scaleStateRaw: Int,
     val scaleState: String,
-    val calibrationStep: Int,
-    val unknownByte24: Int,
     val warnings: List<String>,
+    // --- propres au Connect, neutres ailleurs ---
+    val motorHeaterState: Int = 0,
+    val scaleStable: Boolean = false,
+    val androidErrorCode: Int = 0,
+    val extendedState: Int = 0,
+    val targetRpm: Int = 0,
+    val actualRpm: Int = 0,
+    val scaleStateRaw: Int = 0,
+    val calibrationStep: Int = 0,
+    val unknownByte24: Int = 0,
     /**
      * Vitesse annoncée par la base, distincte du régime mesuré, ou -1 si la base n'en annonce pas.
      * Le Connect ne la donne pas (le niveau se déduit de [actualRpm]) ; le Smart ne mesure aucun
@@ -99,8 +102,17 @@ class Telemetry(
     /** Niveau de vitesse réel : celui annoncé par la base s'il existe, sinon déduit du régime mesuré. */
     val actualSpeedLevel: Int get() = if (reportedSpeedLevel >= 0) reportedSpeedLevel else Mcc.actualSpeedLevel(actualRpm)
 
-    /** Moteur réellement à l'arrêt selon cet échantillon (bit moteur ET régime mesuré nul). */
-    val motorStopped: Boolean get() = !motorOn && actualRpm == 0
+    /**
+     * Moteur à l'arrêt selon cet échantillon : bit moteur éteint ET vitesse nulle.
+     *
+     * La vitesse se lit sur [actualRpm] quand la base mesure un régime (le Connect) et sur
+     * [reportedSpeedLevel] quand elle n'en mesure aucun (le Smart) : sans cela, `actualRpm` y vaut
+     * toujours 0 et la moitié de la garde ne vérifierait rien. Même ainsi, la valeur du Smart n'est
+     * que la vitesse *commandée* réémise : elle ne prouve pas que la lame ne tourne plus, d'où le
+     * délai de [BoardCodec.stopSettleMs] exigé en plus par le contrôleur.
+     */
+    val motorStopped: Boolean
+        get() = !motorOn && if (reportedSpeedLevel >= 0) reportedSpeedLevel == 0 else actualRpm == 0
     val hex: String get() = app.toque.core.protocol.hex(raw)
 
     /**
