@@ -1,6 +1,9 @@
 package app.toque.web
 
 import android.os.Handler
+import android.os.SystemClock
+import app.toque.core.update.UploadSlot
+import app.toque.update.RobotUpdateHost
 import android.os.Looper
 import app.toque.Sessions
 import app.toque.ToqueApp
@@ -30,6 +33,40 @@ object WebControl {
     var onChange: (() -> Unit)? = null
 
     private val main = Handler(Looper.getMainLooper())
+
+    // ------------------------------------------------------------------ mise à jour envoyée depuis le PC
+
+    /**
+     * Envoi d'un APK par l'interface web (un seul à la fois), gardé tant que le processus vit.
+     * **Horloge monotone** : l'heure murale du robot peut sauter quand elle est réglée depuis Internet.
+     */
+    private val uploads = UploadSlot(clock = SystemClock::elapsedRealtime)
+        .apply { onChanged = { main.post { updateChanged() } } }
+
+    /** Prévenu sur le fil principal quand un envoi arrive, expire, est refusé ou s'installe. */
+    @Volatile var onUpdate: (() -> Unit)? = null
+
+    /** Envoi vérifié qui attend un appui sur le robot, ou `null`. */
+    fun pendingUpdate(): UploadSlot.Pending? = uploads.waiting()
+
+    /** « Installer » touché sur l'écran du robot : le fichier à installer, ou `null` s'il n'attend plus. */
+    fun confirmUpdate(id: String): UploadSlot.Pending? = uploads.confirm(id)
+
+    /** « Refuser » touché sur l'écran du robot. */
+    fun refuseUpdate(id: String) { uploads.refuse(id) }
+
+    /** L'installation a échoué : le PC en voit la raison. */
+    fun updateFailed(id: String, why: String) { uploads.installFailed(id, why) }
+
+    private val expireUpdate = Runnable { uploads.sweep() }
+
+    private fun updateChanged() {
+        // Expiration — attente, ou réception bloquée — même si personne ne regarde : la fenêtre se ferme
+        // et le fichier est effacé. Le délai vient de la place elle-même, sur la même horloge monotone.
+        main.removeCallbacks(expireUpdate)
+        uploads.msUntilDue()?.let { main.postDelayed(expireUpdate, it + 500) }
+        try { onUpdate?.invoke() } catch (_: Throwable) {}
+    }
     private val exec = Executors.newSingleThreadExecutor { r -> Thread(r, "toque-web-ctl").apply { isDaemon = true } }
     private var server: WebServer? = null
     private var mdns: Mdns? = null
@@ -114,7 +151,11 @@ object WebControl {
             val backend = RobotBackend(app, wc)
             val limiter = RateLimiter()
             val pairing = Pairing(limiter)
-            val srv = WebServer(ApiRouter(backend, pairing, limiter, hub), hub) { where, e -> error(app, where, e) }
+            // Dossier d'envoi vidé au démarrage de l'appli (ToqueApp), serveur actif ou non.
+            val host = RobotUpdateHost(app)
+            val srv = WebServer(
+                ApiRouter(backend, pairing, limiter, hub, updates = ApkUploadRoute(uploads, host)), hub,
+            ) { where, e -> error(app, where, e) }
             pairing.onCodeChanged = { c -> main.post { code = c; notifyChange() } }
             server = srv
             code = pairing.code

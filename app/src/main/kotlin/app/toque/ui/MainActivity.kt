@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -30,6 +31,9 @@ import app.toque.core.machine.RootShell
 import app.toque.core.machine.SafetyPolicy
 import app.toque.core.machine.Snapshot
 import app.toque.core.machine.Verdict
+import app.toque.core.update.ApkUpload
+import app.toque.core.update.UploadSlot
+import app.toque.machine.MachineClient
 import app.toque.recipes.LidlSync
 import app.toque.recipes.SyncService
 import app.toque.ui.screens.RecipeScreen
@@ -39,6 +43,7 @@ import app.toque.ui.screens.RobotScreen
 import app.toque.ui.screens.RunScreen
 import app.toque.ui.screens.SettingsScreen
 import app.toque.ui.screens.WeekScreen
+import app.toque.update.Updater
 import app.toque.web.WebControl
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -106,6 +111,7 @@ class MainActivity : Activity() {
                 if (overlay.visibility != View.VISIBLE) confirm(title, text, tr("OK"), tr("Fermer"), icon = Icon.Kind.CLOCK) {} else toast(title, Ui.WARN)
             }
         }
+        WebControl.onUpdate = { offerUpdate() }
         KitchenTimer.onEnd = { msg ->
             cue(Sounds.Cue.TIMER)
             app.led.notice()
@@ -183,6 +189,8 @@ class MainActivity : Activity() {
         }
         unsubscribeEvents = app.machine.onEvent { e -> onMachineEvent(e) }
         topBar.startClock()
+        started = true
+        offerUpdate()
     }
 
     override fun onResume() {
@@ -197,6 +205,8 @@ class MainActivity : Activity() {
         unsubscribe?.invoke()
         unsubscribeEvents?.invoke()
         topBar.stopClock()
+        started = false
+        main.removeCallbacks(updateWatch)
         super.onStop()
     }
 
@@ -562,9 +572,16 @@ class MainActivity : Activity() {
         overlay.removeAllViews()
     }
 
-    /** Dialogue de confirmation. */
+    /**
+     * Dialogue de confirmation ; [onNo] : bouton [no] touché ; [dismissOnScrim] faux : seuls les boutons le ferment ;
+     * [armDelayMs] : les boutons ignorent les touchers pendant ce délai après l'affichage (un appui destiné à l'écran
+     * d'en dessous, au moment où la fenêtre apparaît d'elle-même, ne doit rien confirmer).
+     */
     fun confirm(title: String, message: String, yes: String, no: String = tr("Annuler"),
-                danger: Boolean = false, icon: Icon.Kind = Icon.Kind.WARNING, onYes: () -> Unit) {
+                danger: Boolean = false, icon: Icon.Kind = Icon.Kind.WARNING, onNo: (() -> Unit)? = null,
+                dismissOnScrim: Boolean = true, armDelayMs: Long = 0, onYes: () -> Unit): View {
+        val shownAt = SystemClock.uptimeMillis()
+        val armed = { SystemClock.uptimeMillis() - shownAt >= armDelayMs }
         val card = Ui.card(this, 28f, Ui.SURFACE2)
         card.setPadding(Ui.u(32), Ui.u(28), Ui.u(32), Ui.u(26))
         val head = Ui.horizontal(this)
@@ -573,14 +590,110 @@ class MainActivity : Activity() {
         card.addView(head)
         card.addView(Ui.text(this, message, 19f, Ui.TEXT2).apply { setLineSpacing(0f, 1.2f) }, Ui.lp(t = 16, b = 26))
         val row = Ui.horizontal(this, Gravity.END or Gravity.CENTER_VERTICAL)
-        row.addView(Ui.button(this, no, Ui.Style.GHOST, height = 60) { closeOverlay() })
+        row.addView(Ui.button(this, no, Ui.Style.GHOST, height = 60) { if (armed()) { closeOverlay(); onNo?.invoke() } })
         row.addView(Ui.spacer(this, w = 14))
         row.addView(Ui.button(this, yes, if (danger) Ui.Style.DANGER else Ui.Style.PRIMARY, height = 60) {
-            closeOverlay()
-            onYes()
+            if (armed()) {
+                closeOverlay()
+                onYes()
+            }
         })
         card.addView(row)
-        showOverlay(card, 680)
+        showOverlay(card, 680, dismissOnScrim)
+        return card
+    }
+
+    // ------------------------------------------------------------------ mise à jour envoyée depuis le PC
+
+    /** Fenêtre de l'envoi affiché (null : aucune) ; elle n'est montrée que sur l'écran du robot, jamais confirmable à distance. */
+    private var updateCard: View? = null
+    private var updateCardId = ""
+    private var started = false
+    private val updateWatch = Runnable { offerUpdate() }
+
+    private fun updateCardShown() = updateCard != null && overlay.visibility == View.VISIBLE && overlay.getChildAt(0) === updateCard
+
+    /** Programme en cours (moteur, ou recette pilotée pas finie) : pas de mise à jour, comme SettingsScreen.installUpdate. */
+    private fun programRunning(): Boolean = snapshot.busy || WebControl.phase().let { it.isNotEmpty() && it != "done" && it != "stopped" }
+
+    /**
+     * Montre l'envoi en attente par-dessus n'importe quel écran, dès que l'écran est libre (pas d'autre fenêtre,
+     * pas de programme) ; vérifie chaque seconde tant qu'un envoi attend (expiration, fenêtre fermée par le bouton rotatif).
+     */
+    private fun offerUpdate() {
+        main.removeCallbacks(updateWatch)
+        val p = WebControl.pendingUpdate()
+        if (p == null) {
+            if (updateCardShown()) {
+                closeOverlay()
+                toast(tr("Mise à jour oubliée : pas de confirmation à temps."), Ui.WARN)
+            }
+            updateCard = null
+            return
+        }
+        if (!started) return
+        if (!(updateCardShown() && updateCardId == p.id) && overlay.visibility != View.VISIBLE && !programRunning()) {
+            cue(Sounds.Cue.TIMER)
+            app.led.notice()
+            updateCardId = p.id
+            updateCard = confirm(
+                tr("Mise à jour reçue"),
+                tr("Version installée : %s (%d)", p.installed.versionName, p.installed.versionCode) + "\n" +
+                    tr("Nouvelle version : %s (%d)", p.candidate.versionName, p.candidate.versionCode) + "\n" +
+                    tr("Taille : %s Mo", String.format(Locale.getDefault(), "%.1f", p.size / 1048576.0)) + "\n" +
+                    tr("SHA-256 : %s…", ApkUpload.shortSha(p.sha256)) + "\n" +
+                    tr("Envoyée par : %s", p.device) + "\n\n" +
+                    tr("Même clé de signature que l'appli installée. Bae Cuisine va s'installer puis redémarrer (environ une minute) ; " +
+                        "le moteur reste arrêté. Sans réponse, l'envoi est oublié au bout de %d min.", (ApkUpload.EXPIRY_MS / 60_000).toInt()),
+                tr("Installer"), tr("Refuser"), icon = Icon.Kind.SYNC, dismissOnScrim = false, armDelayMs = ARM_DELAY_MS,
+                onNo = {
+                    WebControl.refuseUpdate(p.id)
+                    app.log.write("maj", "mise à jour ${p.candidate.versionName} refusée sur l'écran du robot")
+                },
+            ) { installUpload(p) }
+        }
+        main.postDelayed(updateWatch, 1000)
+    }
+
+    /** « Installer » touché : même chemin que SettingsScreen.installUpdate (moteur suspendu, Updater.install). */
+    private fun installUpload(p: UploadSlot.Pending) {
+        if (programRunning()) {
+            toast(tr("Arrêtez d'abord le programme en cours"), Ui.WARN)
+            offerUpdate()   // la fenêtre revient à la fin du programme (si l'envoi n'a pas expiré)
+            return
+        }
+        val ok = WebControl.confirmUpdate(p.id)
+        if (ok == null) {
+            toast(tr("Cette mise à jour n'attend plus : renvoie-la depuis le PC."), Ui.WARN)
+            return
+        }
+        app.log.write("maj", "mise à jour ${p.candidate.versionName} acceptée sur l'écran du robot (SHA-256 ${p.sha256.take(16)}…)")
+        machine.suspendPort { v ->
+            if (!v.ok) {
+                // délai dépassé : la suspension peut encore arriver plus tard au service ; on la défait aussitôt
+                if (v.has(MachineClient.TIMEOUT)) machine.resumePort()
+                refusal(v); WebControl.updateFailed(p.id, v.message); return@suspendPort
+            }
+            toast(tr("Installation de la version %s… Bae Cuisine va redémarrer.", p.candidate.versionName))
+            Updater.onInstallError = { msg -> uploadFailed(p.id, msg) }
+            Thread {
+                try {
+                    Updater(this).install(ok.file)
+                } catch (e: Updater.Failure) {
+                    main.post { uploadFailed(p.id, e.message ?: tr("Erreur"), e.keepPortSuspended) }
+                } catch (e: Exception) {
+                    app.log.crash("maj", e)
+                    main.post { uploadFailed(p.id, tr("Erreur inattendue : %s", e.message)) }
+                }
+            }.start()
+        }
+    }
+
+    /** [keepPortSuspended] : pm tourne peut-être encore (Updater.Failure) ; le moteur reste suspendu jusqu'au redémarrage. */
+    private fun uploadFailed(id: String, message: String, keepPortSuspended: Boolean = false) {
+        if (!keepPortSuspended) machine.resumePort()
+        WebControl.updateFailed(id, message)
+        toast(message, Ui.WARN)
     }
 
     /**
@@ -642,7 +755,7 @@ class MainActivity : Activity() {
             tr("Ouvrir"), icon = Icon.Kind.SYNC,
         ) {
             machine.suspendPort { v ->
-                if (!v.ok) { refusal(v); return@suspendPort }
+                if (!v.ok) { if (v.has(MachineClient.TIMEOUT)) machine.resumePort(); refusal(v); return@suspendPort }
                 Thread {
                     // Sans bouton de retour, impossible de revenir à Toque : on n'ouvre pas.
                     if (!ReturnBubble.ensurePermission(this)) {
@@ -696,6 +809,9 @@ class MainActivity : Activity() {
         private var reopenSettings = false
         /** Popup de don déjà montrée dans ce processus (l'Activity peut être recréée plusieurs fois). */
         private var donationShown = false
+
+        /** Fenêtre de mise à jour : touchers ignorés pendant ce délai après son apparition. */
+        private const val ARM_DELAY_MS = 700L
 
         /** MotionEvent.AXIS_SCROLL (API 26), valeur fixe pour Android 6. */
         private const val AXIS_SCROLL = 26

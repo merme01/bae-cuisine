@@ -35,6 +35,18 @@ class Request(
     private companion object { val GZIP = Regex("""\bgzip\b""") }
 }
 
+/** En-tête d'une requête, corps pas encore lu. Noms d'en-têtes en minuscules. */
+class Head(
+    val method: String,
+    val path: String,
+    val query: Map<String, String>,
+    val headers: Map<String, String>,
+    val ip: String,
+    val http10: Boolean = false,
+) {
+    fun header(name: String): String = headers[name.lowercase(Locale.ROOT)] ?: ""
+}
+
 /** Lecture d'une requête sur le flux d'une connexion. Aucune bibliothèque : juste ce dont l'appli a besoin. */
 object HttpParser {
     const val MAX_HEAD = 16 * 1024
@@ -48,7 +60,17 @@ object HttpParser {
 
     /** null : le client a fermé la connexion avant d'envoyer quoi que ce soit (fin normale d'un keep-alive). */
     fun read(input: InputStream, ip: String, maxBody: Int = MAX_BODY): Request? {
-        val head = readHead(input) ?: return null
+        val head = readHead(input, ip) ?: return null
+        return readBody(head, input, maxBody)
+    }
+
+    /**
+     * En-tête seul (le corps reste dans le flux) : la route d'envoi d'un APK ([ApkUploadRoute]) lit
+     * elle-même son corps, vers un fichier, avec ses propres limites ; toutes les autres passent par
+     * [readBody] (100 Ko au plus).
+     */
+    fun readHead(input: InputStream, ip: String): Head? {
+        val head = readHeadText(input) ?: return null
         val lines = head.split('\n').map { it.removeSuffix("\r") }
         val parts = lines[0].split(' ')
         if (parts.size != 3 || !METHOD.matches(parts[0])) throw HttpError(400, "Requête invalide")
@@ -74,11 +96,17 @@ object HttpParser {
         }
         if (headers.containsKey("transfer-encoding")) throw HttpError(411, "Longueur requise")
         val lenText = headers["content-length"]
-        val len = when {
-            lenText == null -> 0
-            lenText.isEmpty() || lenText.length > 9 || !lenText.all { it in '0'..'9' } -> throw HttpError(400, "Longueur invalide")
-            else -> lenText.toInt()
-        }
+        if (lenText != null && (lenText.isEmpty() || lenText.length > 9 || !lenText.all { it in '0'..'9' }))
+            throw HttpError(400, "Longueur invalide")
+        val q = target.indexOf('?')
+        val path = if (q < 0) target else target.substring(0, q)
+        val query = if (q < 0) emptyMap() else parseQuery(target.substring(q + 1))
+        return Head(parts[0], path, query, headers, ip, version == "HTTP/1.0")
+    }
+
+    /** Corps en mémoire, [maxBody] octets au plus (413 sinon), lu en [BODY_DEADLINE_NS] au total. */
+    fun readBody(head: Head, input: InputStream, maxBody: Int = MAX_BODY): Request {
+        val len = head.headers["content-length"]?.toInt() ?: 0
         if (len > maxBody) throw HttpError(413, "Requête trop grosse (100 Ko maximum).")
         val body = ByteArray(len)
         var got = 0
@@ -90,14 +118,11 @@ object HttpParser {
             // délai TOTAL (pas seulement par lecture) : un client qui envoie au compte-gouttes ne garde pas le fil
             if (System.nanoTime() - bodyStart > BODY_DEADLINE_NS) throw HttpError(408, "Requête trop lente")
         }
-        val q = target.indexOf('?')
-        val path = if (q < 0) target else target.substring(0, q)
-        val query = if (q < 0) emptyMap() else parseQuery(target.substring(q + 1))
-        return Request(parts[0], path, query, headers, body, ip, version == "HTTP/1.0")
+        return Request(head.method, head.path, head.query, head.headers, body, head.ip, head.http10)
     }
 
     /** En-tête jusqu'à la ligne vide ; « \n » seul est accepté comme fin de ligne. */
-    private fun readHead(input: InputStream): String? {
+    private fun readHeadText(input: InputStream): String? {
         val buf = ByteArrayOutputStream(512)
         var headStart = 0L
         var last = -1

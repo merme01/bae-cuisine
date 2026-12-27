@@ -29,6 +29,7 @@ import app.toque.ui.Screen
 import app.toque.ui.Ui
 import app.toque.web.WebControl
 import app.toque.core.update.Release
+import app.toque.machine.MachineClient
 import app.toque.update.Updater
 
 class SettingsScreen(a: MainActivity) : Screen(a) {
@@ -742,7 +743,8 @@ class SettingsScreen(a: MainActivity) : Screen(a) {
             tr("Installer"), tr("Plus tard"), icon = Icon.Kind.SYNC,
         ) {
             a.machine.suspendPort { v ->
-                if (!v.ok) { a.refusal(v); return@suspendPort }
+                // délai dépassé : la suspension peut encore arriver plus tard au service ; on la défait aussitôt
+                if (!v.ok) { if (v.has(MachineClient.TIMEOUT)) a.machine.resumePort(); a.refusal(v); return@suspendPort }
                 upd = Upd.DOWNLOADING
                 updPercent = 0
                 renderUpdate()
@@ -752,7 +754,7 @@ class SettingsScreen(a: MainActivity) : Screen(a) {
                         view.post { upd = Upd.INSTALLING; renderUpdate() }
                         updater.install(file)
                     } catch (e: Updater.Failure) {
-                        view.post { updateFailed(e.message ?: tr("Erreur")) }
+                        view.post { updateFailed(e.message ?: tr("Erreur"), e.keepPortSuspended) }
                     } catch (e: Exception) {
                         a.app.log.crash("maj", e)
                         view.post { updateFailed(tr("Erreur inattendue : %s", e.message)) }
@@ -762,8 +764,9 @@ class SettingsScreen(a: MainActivity) : Screen(a) {
         }
     }
 
-    private fun updateFailed(message: String) {
-        a.machine.resumePort()
+    /** [keepPortSuspended] : pm tourne peut-être encore (Updater.Failure) ; le moteur reste suspendu jusqu'au redémarrage. */
+    private fun updateFailed(message: String, keepPortSuspended: Boolean = false) {
+        if (!keepPortSuspended) a.machine.resumePort()
         upd = Upd.ERROR
         updMessage = message
         renderUpdate()

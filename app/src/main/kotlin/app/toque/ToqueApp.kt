@@ -54,6 +54,8 @@ class ToqueApp : Application() {
         log.write("interface", "démarrage")
         try { Tls.install(this) } catch (e: Throwable) { log.write("réseau", "certificats : $e") }
         TimeSync.start(this, prefs, log)
+        // envoi d'APK d'avant un redémarrage : jamais repris, effacé sans condition (même si le serveur web est coupé)
+        try { app.toque.update.RobotUpdateHost(this).clear() } catch (e: Throwable) { log.write("maj", "dossier d'envoi : $e") }
         // serveur de l'appli téléphone (Réglages › Appli téléphone) : une erreur ne doit jamais empêcher l'interface de démarrer
         try { WebControl.apply(this) } catch (e: Throwable) { log.error("web", "démarrage impossible : $e") }
         app.toque.recipes.VendorGuard.start(this)

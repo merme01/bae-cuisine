@@ -1,6 +1,7 @@
 package app.toque.web
 
 import app.toque.core.i18n.tr
+import app.toque.core.update.ApkUpload
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.IOException
@@ -117,8 +118,33 @@ class WebServer(
             val ip = socket.inetAddress?.hostAddress ?: "?"
             var served = 0
             while (served < MAX_PER_CONNECTION) {
+                val head = try {
+                    HttpParser.readHead(input, ip) ?: break
+                } catch (e: HttpError) {
+                    HttpWriter.write(out, Response.error(e.status, e.message ?: tr("Requête invalide")), false)
+                    break
+                } catch (_: SocketTimeoutException) {
+                    break
+                }
+                // Envoi d'un APK : seule route dont le corps (jusqu'à 64 Mo) va dans un fichier, lu par
+                // la route elle-même plutôt qu'en mémoire. Un seul envoi à la fois ; la connexion est
+                // fermée ensuite.
+                if (head.method == "POST" && head.path == ApkUpload.PATH) {
+                    val res = try {
+                        router.upload(head, input, socket)
+                    } catch (e: HttpError) {
+                        Response.error(e.status, e.message ?: tr("Requête invalide"))
+                    } catch (e: IOException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        onError("POST " + ApkUpload.PATH, e)
+                        Response.error(500, tr("Erreur interne"))
+                    }
+                    HttpWriter.write(out, res, false)
+                    break
+                }
                 val req = try {
-                    HttpParser.read(input, ip) ?: break
+                    HttpParser.readBody(head, input)
                 } catch (e: HttpError) {
                     HttpWriter.write(out, Response.error(e.status, e.message ?: tr("Requête invalide")), false)
                     break

@@ -1,5 +1,6 @@
 package app.toque.web
 
+import app.toque.core.i18n.tr
 import java.security.MessageDigest
 import java.security.SecureRandom
 
@@ -59,6 +60,13 @@ class Pairing(
         val t = header.substring(7)
         return t.isNotEmpty() && t in tokens
     }
+
+    /**
+     * Nom à afficher pour l'appareil appairé qui envoie cet en-tête, ou `null` s'il ne l'est pas : la
+     * fenêtre de confirmation sur le robot doit pouvoir dire **qui** demande la mise à jour.
+     */
+    @Synchronized
+    fun deviceOf(header: String): String? = if (authorized(header)) tr("un téléphone appairé") else null
 
     /** Déconnecte tous les téléphones et change le code (arrêt du serveur). */
     @Synchronized

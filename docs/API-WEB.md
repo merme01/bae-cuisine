@@ -48,6 +48,48 @@ de fin), `stopped`. Autres champs : `step`, `steps`, `text`, `setting`, `remaini
 | `POST /api/tare` | remet la balance à zéro (`machine.tareG`) |
 | `POST /api/sleep` | éteint l'écran du robot (touche marche d'Android, par root ; son bouton rotatif le rallume) ; 409 pendant un programme, une pause ou une recette en cours ; sans effet si l'écran est déjà éteint (`already: true`) |
 
+## Mise à jour depuis le PC (appareil appairé)
+
+Le navigateur du PC s'appaire comme un téléphone (code à 6 chiffres), puis envoie l'APK compilé sur le PC
+(appli web : Réglages › Mise à jour). Rien ne s'installe sans un appui sur **l'écran du robot**. Détails et limites :
+[SECURITE.md](SECURITE.md), « Envoi d'une mise à jour depuis le PC ».
+
+| Requête | Effet |
+|---|---|
+| `POST /api/update` | corps **brut** = le fichier `.apk` (pas de multipart), `Content-Type: application/vnd.android.package-archive`, `Content-Length` obligatoire, 64 Mo au plus. Écrit directement dans un fichier du cache de l'appli, puis vérifié sur le robot. Connexion fermée après la réponse. |
+| `GET /api/update` | état de l'envoi (voir ci-dessous) |
+
+Réponses de `POST /api/update` :
+
+| Code | Cas |
+|---|---|
+| 202 | reçu et vérifié : état `waiting` (corps = état) |
+| 400 | longueur illisible ou nulle, envoi incomplet (client parti) |
+| 401 | appareil non appairé (rien n'est lu) |
+| 408 | envoi trop lent : 15 s sans données, ou délai total dépassé (30 s + 1 s par 256 Ko) |
+| 409 | un envoi est déjà en réception, en attente de confirmation ou en installation : le second est **refusé**, jamais substitué |
+| 411 | pas de `Content-Length` (envoi « chunked ») |
+| 413 | plus de 64 Mo (refusé avant de lire le corps) |
+| 415 | autre type que `application/vnd.android.package-archive` |
+| 422 | refusé par les vérifications : pas un APK lisible, archive refusée (plus de 5 000 entrées, ZIP64, tailles fausses, plus de 256 Mo décompressés, vérification de plus de 60 s), autre paquet que `app.toque`, autre certificat de signature, `versionCode` pas plus grand, vérification impossible ; `{error, state: "refused", reason}` |
+| 429 | limites de débit habituelles (900 requêtes, 90 commandes par minute et par appareil) |
+| 507 | pas assez de place sur la tablette (32 Mo laissés libres) |
+
+État (`GET /api/update`, aussi rendu par le `POST` réussi) :
+
+| `state` | Champs |
+|---|---|
+| `idle` | rien en cours (aussi après un redémarrage de Bae : un envoi n'y survit jamais) |
+| `receiving` | `device` : un envoi est en cours de réception |
+| `waiting` | `id`, `version`, `versionCode`, `installed`, `installedCode`, `size` (octets), `sha256`, `device`, `expiresInMs` : fenêtre affichée sur le robot, **5 min** pour répondre |
+| `installing` | mêmes champs sans `expiresInMs` : « Installer » touché sur le robot, Bae va redémarrer |
+| `refused` | `device`, `reason` : vérification ratée, « Refuser » touché sur le robot, ou échec de l'installation |
+| `expired` | `device`, `reason` : pas de réponse sur le robot dans les 5 min, ou réception/vérification restée bloquée au-delà de son échéance ; fichier effacé |
+
+Après l'installation, Bae redémarre : l'appli web se reconnecte seule (flux SSE) et compare `GET /api/info` → `version`
+à la version envoyée. Simulateur : pas d'installation ; la fenêtre du robot se simule par
+`POST /api/sim {action: "update", answer: "install" | "refuse"}`.
+
 ## Règles de reprise automatique
 
 - Le robot ne reprend jamais couvercle ouvert ni bol absent ; il passe en pause si le couvercle s'ouvre en cuisson.

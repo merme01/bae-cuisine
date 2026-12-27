@@ -18,8 +18,35 @@ class ApiRouter(
     private val limiter: RateLimiter,
     private val hub: EventHub,
     private val clock: () -> Long = System::currentTimeMillis,
+    /** Envoi d'un APK depuis le PC (POST/GET /api/update) ; `null` : route absente (501). */
+    private val updates: ApkUploadRoute? = null,
 ) {
     private val alerts = HashMap<String, Long>()
+
+    /**
+     * POST /api/update, appelé par [WebServer] juste après l'en-tête : le corps (l'APK) n'est pas encore
+     * lu. **Mêmes contrôles que les autres commandes** — hôte, débit, appareil appairé — avant d'en lire
+     * le moindre octet.
+     */
+    fun upload(head: Head, input: java.io.InputStream, socket: Socket?): Response {
+        if (!WebSecurity.hostAllowed(head.header("host"))) return Response.text(421, tr("Hôte non autorisé"))
+        val ip = head.ip
+        if (limiter.limited("all:$ip", 900, 60_000)) return Response.error(429, tr("Trop de requêtes : réessaie dans une minute."))
+        if (limiter.limited("post:$ip", 90, 60_000)) return Response.error(429, tr("Trop de commandes : réessaie dans une minute."))
+        val auth = head.header("authorization")
+        if (!pairing.authorized(auth)) {
+            alertOnce("401:$ip", "mise à jour refusée : appareil non appairé ($ip)")
+            return ApkUploadRoute.refuse(
+                input, socket, 401, tr("Appaire d'abord cet appareil avec le code affiché sur le robot."),
+            ).response
+        }
+        val up = updates ?: return ApkUploadRoute.refuse(
+            input, socket, 501, tr("Mise à jour par l'interface web indisponible."),
+        ).response
+        val o = up.receive(head, input, pairing.deviceOf(auth) ?: ip, socket)
+        backend.journal.add(o.level, "maj", o.log)
+        return o.response
+    }
 
     fun handle(req: Request, socket: Socket? = null): Response {
         // anti « DNS rebinding » : seul un accès par adresse IP, localhost ou nom .local est accepté
@@ -74,12 +101,16 @@ class ApiRouter(
             p == "/api/settings" -> return Response.json(200, backend.settings(pairing.authorized(req.header("authorization"))))
             p == "/api/week" -> return Response.json(200, backend.week())
         }
-        if (!p.startsWith("/api/logs") && p != "/api/history" && p != "/api/reminders" && p != "/api/notes") return null
+        if (!p.startsWith("/api/logs") && p != "/api/history" && p != "/api/reminders" && p != "/api/notes" &&
+            p != "/api/update"
+        ) return null
         if (!pairing.authorized(req.header("authorization"))) return Response.error(401, tr("Appaire d'abord ce téléphone avec le code affiché sur le robot."))
         return when (p) {
             "/api/history" -> Response.json(200, backend.history(), req)
             "/api/notes" -> Response.json(200, backend.notes(), req)   // notes personnelles : téléphone appairé
             "/api/reminders" -> Response.json(200, backend.reminders(), req)
+            // suivi de l'envoi en cours : le navigateur sait où il en est sans tenir la connexion
+            "/api/update" -> updates?.status() ?: Response.error(501, tr("Mise à jour par l'interface web indisponible."))
             "/api/logs" -> logs(req)
             "/api/logs/export" -> {
                 val name = "journal-robot-" + SimpleDateFormat("yyyy-MM-dd-HHmm", Locale.ROOT).format(Date(clock())) + ".txt"
