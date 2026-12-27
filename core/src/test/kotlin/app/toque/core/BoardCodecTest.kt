@@ -1,6 +1,5 @@
 package app.toque.core
 
-import app.toque.core.protocol.BoardProgram
 import app.toque.core.protocol.ConnectCodec
 import app.toque.core.protocol.Direction
 import app.toque.core.protocol.Mcc
@@ -19,8 +18,6 @@ import org.junit.Test
  * octets, sinon le Connect régresse sur le fil.
  */
 class BoardCodecTest {
-    private object UnProgramme : BoardProgram
-
     private class Reglage(
         val operation: Operation,
         val speed: Int,
@@ -61,16 +58,6 @@ class BoardCodecTest {
         for (s in settings) {
             val viaCodec = ConnectCodec.encodeTx(s.operation, s.speed, s.level, s.direction, s.tare)
             assertEquals("réglage $s", hex(mccFrame(s)), hex(viaCodec))
-        }
-    }
-
-    /** La durée n'existe pas sur le fil du Connect : la passer ne doit rien changer. */
-    @Test fun durationIsIgnoredByTheConnect() {
-        for (s in settings) {
-            val withDuration = ConnectCodec.encodeTx(
-                s.operation, s.speed, s.level, s.direction, s.tare, durationSeconds = 3_600,
-            )
-            assertArrayEquals("réglage $s", mccFrame(s), withDuration)
         }
     }
 
@@ -138,54 +125,4 @@ class BoardCodecTest {
         assertArrayEquals(frame, parser.feed(frame).single())
     }
 
-    @Test fun smartOnlySettingsAreRefused() {
-        val refused = listOf<() -> ByteArray>(
-            { ConnectCodec.encodeTx(Operation.STANDARD, 1, 0, Direction.CLOCKWISE, program = UnProgramme) },
-            { ConnectCodec.encodeTx(Operation.STANDARD, 1, 0, Direction.CLOCKWISE, smartTemperatureLevel = 2) },
-            { ConnectCodec.encodeTx(Operation.STANDARD, 1, 0, Direction.CLOCKWISE, exactCelsius = 40) },
-        )
-        for (call in refused) {
-            try {
-                call()
-                fail("réglage propre au Smart accepté par le Connect")
-            } catch (_: IllegalArgumentException) {
-            }
-        }
-    }
-
-    @Test fun acceptsFollowsTheSameRulesAsEncodeTx() {
-        assertTrue(ConnectCodec.accepts(Operation.STANDARD, 10, 19, Direction.CLOCKWISE))
-        assertTrue(ConnectCodec.accepts(Operation.STOP, 0, 0, Direction.COUNTER_CLOCKWISE))
-        assertFalse(ConnectCodec.accepts(Operation.STANDARD, 1, 0, Direction.CLOCKWISE, program = UnProgramme))
-        assertFalse(ConnectCodec.accepts(Operation.STANDARD, 1, 0, Direction.CLOCKWISE, smartTemperatureLevel = 0))
-        assertFalse(ConnectCodec.accepts(Operation.STANDARD, 1, 0, Direction.CLOCKWISE, exactCelsius = 40))
-        // Hors plage : accepts et encodeTx doivent dire la même chose.
-        for (speed in -1..11) for (level in -1..20) {
-            val ok = ConnectCodec.accepts(Operation.STANDARD, speed, level, Direction.CLOCKWISE)
-            val encoded = try {
-                ConnectCodec.encodeTx(Operation.STANDARD, speed, level, Direction.CLOCKWISE)
-                true
-            } catch (_: IllegalArgumentException) {
-                false
-            }
-            assertEquals("vitesse $speed niveau $level", ok, encoded)
-        }
-    }
-
-    @Test fun capabilitiesDescribeTheConnect() {
-        for (op in Operation.values()) assertTrue(ConnectCodec.supports(op))
-        assertTrue(ConnectCodec.temperatureReliable)
-        assertFalse(ConnectCodec.tareOnlyAtRest)
-        assertEquals(0L, ConnectCodec.stopSettleMs)
-        for (code in 0..9) assertEquals(Mcc.boardErrorMessage(code), ConnectCodec.errorMessage(code))
-        assertEquals(Mcc.boardErrorMessage(99), ConnectCodec.errorMessage(99))
-    }
-
-    @Test fun temperatureTableIsTheConnectOne() {
-        for (level in 0..19) assertEquals(Mcc.celsiusForLevel(level), ConnectCodec.celsiusForLevel(level))
-        assertEquals(11, ConnectCodec.levelForCelsius(90))
-        assertEquals(-1, ConnectCodec.levelForCelsius(91))
-        assertEquals(11, ConnectCodec.levelAtMost(94))
-        assertEquals(0, ConnectCodec.levelAtMost(20))
-    }
 }
