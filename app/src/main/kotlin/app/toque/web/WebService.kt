@@ -156,7 +156,14 @@ class WebService(
         // Chauffe à vide : la règle commune de `Safety.kt`, qui vaut désormais pour toutes les origines
         // (écran du robot, recettes, programmes) et plus seulement ici. Même statut 409 qu'avant, même
         // seuil ; ce qui change est qu'elle n'est plus refaite à la main sur un seuil recopié.
-        SafetyPolicy.checkDryHeatStart(LoadState.net(s.weightG))?.let { return err(409, it.message) }
+        // Le poids annoncé ne prouve plus la charge après une tare : le contrôleur le dit
+        // (`weightProvesLoad`), et la route s'y range au lieu de conclure « vide » d'un zéro fabriqué.
+        SafetyPolicy.checkDryHeatStart(if (s.weightProvesLoad) LoadState.net(s.weightG) else LoadState.UNKNOWN)
+            ?.let { return err(409, it.message) }
+        // Refus propre à la commande **distante**, et non à l'appareil : d'ici personne ne voit le bol,
+        // et un maintien au chaud dure jusqu'à une heure. Tant que le poids ne prouve pas la charge, la
+        // chauffe sans surveillance est refusée ; devant le robot, la même demande passe.
+        if (!s.weightProvesLoad) return err(409, tr("Poids incertain depuis la dernière remise à zéro : relance le maintien au chaud depuis l'écran du robot."))
         val m = StepMachine(StepProgram.MANUAL, seconds = min * 60, speed = 1, tempC = 60, reverse = true)
         val text = tr("Maintien au chaud à 60 °C")
         if (!RecipeCleaner.safe(Recipe(id = "manuel", title = "manuel", steps = listOf(Step(text, m))))) return err(400, tr("Réglage hors des limites de sécurité du robot."))

@@ -135,6 +135,25 @@ class MachineController(
     /** La sonde du bol a déjà donné une température. */
     var probeSeen = config.probeSeen
         private set
+    /**
+     * Une tare envoyée à la base a-t-elle pu **effacer du contenu** de la lecture ?
+     *
+     * Une tare déplace le zéro de la balance : le contenu présent à cet instant disparaît des lectures
+     * suivantes. La carte du Connect pèse déjà net et garde elle-même ce décalage, si bien que le
+     * contrôleur n'a aucune référence à corriger : 800 g de soupe, un appui sur « Zéro » pour peser un
+     * ajout, et le net retombe à 0 g sur un bol plein. Un tel zéro est **fabriqué**, pas mesuré : il ne
+     * prouve rien, et la règle de chauffe à vide doit alors se taire comme devant n'importe quel poids
+     * inconnu ([LoadState]) — jamais refuser sur une ignorance, surtout sans chemin de confirmation.
+     *
+     * Armé seulement quand la tare a pu cacher quelque chose, c'est-à-dire quand le net d'avant n'était
+     * **pas** établi comme sous le seuil : tarer un bol déjà vide n'efface rien, et la protection reste
+     * entière pour la séquence qui compte (« Zéro » sur un bol vide, puis chauffe sans rien verser).
+     *
+     * Rien ne le désarme avant un redémarrage de l'appli : la carte garde son décalage et aucune mesure
+     * ne vient le contredire. C'est le sens d'erreur sûr — la règle se tait plutôt que de refuser à
+     * tort — et la protection reste, partout, plus forte qu'avant, où elle n'existait que sur une route.
+     */
+    private var tareMayHideContents = false
     private var tarePending = false
     private var tareAskedAt: Long? = null
     /** Poids stable : les capteurs sont sous le robot, un doigt sur l'écran ou le couvercle qu'on ferme pèsent aussi. */
@@ -294,8 +313,11 @@ class MachineController(
         } else {
             stopSinceMs = null
         }
-        val frame = codec.encodeTx(wire.operation, wire.speed, wire.temperatureLevel, wire.direction, tarePending)
+        val tare = tarePending
+        val frame = codec.encodeTx(wire.operation, wire.speed, wire.temperatureLevel, wire.direction, tare)
         tarePending = false
+        // Tare réellement partie : à partir d'ici, un net nul peut n'être que le zéro qu'elle a déplacé.
+        if (tare && !load().verifiedEmpty) tareMayHideContents = true
         lastWire = wire
         txFrames++
         lastTxHex = hex(frame)
@@ -375,9 +397,17 @@ class MachineController(
      */
     private fun load(): LoadState = latest?.let { LoadState.net(it.weight) } ?: LoadState.UNKNOWN
 
+    /**
+     * Le même poids, pour la seule règle de chauffe à vide : une tare qui a pu effacer du contenu rend le
+     * net inexploitable **pour elle** (cf. [tareMayHideContents]). Les autres lecteurs du poids —
+     * affichage, suivi des ajouts, alerte de surcharge — ne sont pas concernés : ils ne concluent pas
+     * « le bol est vide » d'un zéro.
+     */
+    private fun loadForDryHeat(): LoadState = if (tareMayHideContents) LoadState.UNKNOWN else load()
+
     /** Refus de démarrer une chauffe sur un bol mesuré vide. Vide quand rien n'est à reprocher. */
     private fun dryHeatCheck(): List<Violation> =
-        SafetyPolicy.checkDryHeatStart(load())?.let { listOf(it) } ?: emptyList()
+        SafetyPolicy.checkDryHeatStart(loadForDryHeat())?.let { listOf(it) } ?: emptyList()
 
     private fun probeCheck(): List<Violation> {
         val t = latest ?: return emptyList()
@@ -700,6 +730,7 @@ class MachineController(
             rpm = t?.actualRpm ?: 0,
             speedLevel = t?.actualSpeedLevel ?: 0,
             weightG = t?.weight ?: 0,
+            weightProvesLoad = !tareMayHideContents,
             scaleStable = t?.scaleStable ?: false,
             scaleState = t?.androidScaleState ?: "",
             lidOpen = t?.lidOpen ?: false,

@@ -78,6 +78,38 @@ class Bench(config: ControllerConfig = ControllerConfig()) {
 class ControllerTest {
 
     /**
+     * **Un zéro fabriqué par une tare n'est pas une mesure de bol vide.** Sur le Connect la carte pèse
+     * net et garde elle-même le décalage : 800 g de soupe, un appui sur « Zéro » pour peser un ajout, et
+     * le net retombe à 0 g sur un bol plein. La règle se tait alors, comme devant n'importe quel poids
+     * inconnu — refuser enfermerait l'utilisateur, ce refus n'ayant aucun chemin de confirmation.
+     */
+    @Test fun aTareDoesNotTurnAFullBowlIntoAnEmptyOne() {
+        val b = Bench().ready().loaded(800)
+        assertTrue("bol plein : ${b.snap.weightG} g", b.snap.weightG > Limits.MIN_HEAT_LOAD_G)
+        b.c.tare()
+        b.step(5_000)
+        assertEquals("la carte a taré : le net retombe à zéro, bol plein", 0, b.snap.weightG)
+        val v = b.c.startJob(Programs.manual(1, 13, Direction.CLOCKWISE, 60_000))
+        assertFalse("un bol plein taré n'est pas un bol vide", v.has(SafetyPolicy.DRY_HEAT))
+        assertTrue(v.message, v.ok)
+        // Et le verdict est **publié**, pour que la route distante s'y range au lieu de le refaire sur
+        // `weightG` : les deux questions sont distinctes, le poids reste annoncé, il ne prouve plus rien.
+        assertFalse("mais il ne prouve plus rien pour la chauffe à vide", b.snap.weightProvesLoad)
+    }
+
+    /**
+     * La protection n'est pas perdue pour autant : tarer un bol **déjà vide** n'efface rien, et la
+     * séquence qui compte — « Zéro » sur un bol vide, puis chauffe sans rien verser — reste refusée.
+     */
+    @Test fun aTareOnAnEmptyBowlStillLeavesTheGuardArmed() {
+        val b = Bench().ready()
+        assertEquals(0, b.snap.weightG)
+        b.c.tare()
+        b.step(5_000)
+        assertTrue(b.c.startJob(Programs.manual(1, 13, Direction.CLOCKWISE, 60_000)).has(SafetyPolicy.DRY_HEAT))
+    }
+
+    /**
      * Bol chargé : de quoi absorber une chauffe. Sans cela la règle de chauffe à vide refuse tout
      * démarrage chauffant (`SafetyPolicy.checkDryHeatStart`), le Connect annonçant un poids net
      * **connu** dès la première trame. Les essais qui veulent chauffer versent donc d'abord.

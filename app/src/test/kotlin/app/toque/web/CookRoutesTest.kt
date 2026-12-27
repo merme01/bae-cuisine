@@ -7,6 +7,8 @@ import app.toque.core.json.obj
 import app.toque.core.machine.Accessory
 import app.toque.core.machine.JobSpec
 import app.toque.core.machine.LinkState
+import app.toque.core.machine.LoadState
+import app.toque.core.machine.SafetyPolicy
 import app.toque.core.machine.Snapshot
 import app.toque.core.machine.Verdict
 import app.toque.core.recipes.Ingredient
@@ -89,6 +91,23 @@ class CookRoutesTest {
     }
     private fun json(r: Response) = Json.parse(String(r.body, Charsets.UTF_8)).obj()
     private fun token() = json(post("/api/pair", "{\"code\":\"${pairing.code}\",\"device\":\"test\"}"))["token"] as String
+
+    /**
+     * Poids qui ne prouve plus la charge (après une tare) : la règle commune se tait — un poids qui ne
+     * prouve rien ne prouve pas le bol vide — mais la route **distante** refuse quand même, pour une
+     * autre raison : d'ici personne ne voit le bol, et « maintien au chaud 60 min » chaufferait un bol
+     * vide une heure durant. Devant le robot, la même demande passe ; c'est pourquoi ce refus-là vit
+     * dans la route et non dans `Safety.kt`.
+     */
+    @Test fun warmRefusesAnUnprovenWeightForWantOfEyesOnTheBowl() {
+        val t = token()
+        snap = snap.copy(weightG = 0, weightProvesLoad = false); engine.tick(0, snap)
+        assertEquals(409, post("/api/warm", "{\"minutes\":20}", t).status)
+        // et ce n'est pas la règle de chauffe à vide : elle, sur ce poids-là, n'a rien à dire
+        assertNull(SafetyPolicy.checkDryHeatStart(LoadState.UNKNOWN))
+        snap = snap.copy(weightG = 600, weightProvesLoad = true); engine.tick(0, snap)
+        assertEquals(200, post("/api/warm", "{\"minutes\":20}", t).status)
+    }
 
     @Test fun warmIsFixedAndGuarded() {
         val t = token()

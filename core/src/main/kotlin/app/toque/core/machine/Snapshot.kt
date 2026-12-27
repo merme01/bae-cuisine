@@ -17,6 +17,13 @@ data class Snapshot(
     val rpm: Int = 0,
     val speedLevel: Int = 0,
     val weightG: Int = 0,
+    /**
+     * Le poids annoncé prouve-t-il ce qu'il y a dans le bol ? Faux après une tare qui a pu effacer du
+     * contenu de la lecture : le poids reste affiché — il est juste — mais un zéro ne dit plus « bol
+     * vide ». Les lecteurs qui concluent « vide » d'un zéro doivent regarder ce champ ; ceux qui
+     * affichent ou suivent une différence n'en ont pas besoin.
+     */
+    val weightProvesLoad: Boolean = true,
     val scaleStable: Boolean = false,
     val scaleState: String = "",
     val lidOpen: Boolean = false,
@@ -64,7 +71,8 @@ data class Snapshot(
         "link" to link.name, "transportName" to transportName, "transportUp" to transportUp,
         "faultCode" to faultCode, "faultMessage" to faultMessage, "hasSample" to hasSample,
         "sampleAgeMs" to sampleAgeMs, "actualTempC" to actualTempC, "targetTempC" to targetTempC,
-        "rpm" to rpm, "speedLevel" to speedLevel, "weightG" to weightG, "scaleStable" to scaleStable,
+        "rpm" to rpm, "speedLevel" to speedLevel, "weightG" to weightG,
+        "weightProvesLoad" to weightProvesLoad, "scaleStable" to scaleStable,
         "scaleState" to scaleState, "lidOpen" to lidOpen, "bowlDetected" to bowlDetected,
         "motorOn" to motorOn, "heaterOn" to heaterOn, "boardErrorCode" to boardErrorCode,
         "firmware" to firmware, "rxHex" to rxHex, "jobActive" to jobActive, "jobKind" to jobKind,
@@ -89,7 +97,8 @@ data class Snapshot(
                 transportName = s("transportName"), transportUp = b("transportUp"),
                 faultCode = s("faultCode"), faultMessage = s("faultMessage"), hasSample = b("hasSample"),
                 sampleAgeMs = l("sampleAgeMs"), actualTempC = i("actualTempC"), targetTempC = i("targetTempC"),
-                rpm = i("rpm"), speedLevel = i("speedLevel"), weightG = i("weightG"), scaleStable = b("scaleStable"),
+                rpm = i("rpm"), speedLevel = i("speedLevel"), weightG = i("weightG"),
+                weightProvesLoad = m["weightProvesLoad"] != false, scaleStable = b("scaleStable"),
                 scaleState = s("scaleState"), lidOpen = b("lidOpen"), bowlDetected = b("bowlDetected"),
                 motorOn = b("motorOn"), heaterOn = b("heaterOn"), boardErrorCode = i("boardErrorCode"),
                 firmware = i("firmware"), rxHex = s("rxHex"), jobActive = b("jobActive"), jobKind = s("jobKind"),
