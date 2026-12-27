@@ -9,12 +9,15 @@ import app.toque.core.json.list
 import app.toque.core.json.obj
 import app.toque.core.json.str
 import app.toque.core.machine.Accessory
+import app.toque.core.machine.HeatState
 import app.toque.core.machine.JobKind
 import app.toque.core.machine.JobSpec
 import app.toque.core.machine.Programs
 import app.toque.core.machine.SafetyPolicy
 import app.toque.core.machine.Setting
 import app.toque.core.machine.Violation
+import app.toque.core.protocol.BoardCodec
+import app.toque.core.protocol.ConnectCodec
 import app.toque.core.protocol.Direction
 import app.toque.core.protocol.Mcc
 import app.toque.core.protocol.Operation
@@ -90,8 +93,14 @@ data class StepMachine(
         }
     }
 
-    /** Problèmes de sécurité indépendants de l'état de la machine. */
-    fun violations(): List<Violation> {
+    /**
+     * Problèmes de sécurité indépendants de l'état de la machine.
+     *
+     * [codec] décrit la base devant laquelle on juge le réglage : par défaut le Connect, parce que
+     * la validation des recettes (import, synchro) se fait sans robot. L'interface, elle, passe le
+     * codec de la base réellement pilotée, pour que le refus soit celui de ce robot-là.
+     */
+    fun violations(codec: BoardCodec = ConnectCodec): List<Violation> {
         if (program == StepProgram.TURBO) {
             val v = ArrayList<Violation>()
             if (accessory == Accessory.WHISK) v += Violation("accessory_turbo", tr("Pas de Turbo avec le fouet"))
@@ -101,7 +110,7 @@ data class StepMachine(
         if (tempC != 0 && Mcc.levelForCelsius(tempC) < 0)
             v += Violation("temp_table", tr("Température %d °C absente de la machine", tempC))
         val job = toJob("vérification") ?: return v
-        v += SafetyPolicy.checkJob(job, null)
+        v += SafetyPolicy.checkJob(job, HeatState(), codec)
         return v
     }
 

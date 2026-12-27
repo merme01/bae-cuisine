@@ -7,6 +7,7 @@ import app.toque.core.machine.Clock
 import app.toque.core.machine.ControllerConfig
 import app.toque.core.machine.EventType
 import app.toque.core.machine.FaultCode
+import app.toque.core.machine.HeatState
 import app.toque.core.machine.JobKind
 import app.toque.core.machine.JobSpec
 import app.toque.core.machine.JobState
@@ -18,6 +19,8 @@ import app.toque.core.machine.Programs
 import app.toque.core.machine.SafetyPolicy
 import app.toque.core.machine.Setting
 import app.toque.core.machine.SimBoard
+import app.toque.core.protocol.BoardCodec
+import app.toque.core.protocol.ConnectCodec
 import app.toque.core.protocol.Direction
 import app.toque.core.protocol.Mcc
 import app.toque.core.protocol.Operation
@@ -489,17 +492,17 @@ class ControllerTest {
 
     @Test fun policyLimits() {
         fun refused(speed: Int, temp: Int, dir: Direction) =
-            !SafetyPolicy.checkJob(Programs.manual(speed, temp, dir, 60_000), null).isEmpty()
+            !SafetyPolicy.checkJob(Programs.manual(speed, temp, dir, 60_000), HeatState(), ConnectCodec).isEmpty()
         assertTrue(refused(4, 13, Direction.CLOCKWISE))
         assertFalse(refused(3, 13, Direction.CLOCKWISE))
         assertTrue(refused(4, 0, Direction.COUNTER_CLOCKWISE))
         assertFalse(refused(10, 0, Direction.CLOCKWISE))
         assertTrue(refused(0, 0, Direction.CLOCKWISE))
-        assertTrue(SafetyPolicy.checkJob(Programs.manual(7, 0, Direction.CLOCKWISE, 16 * 60_000), null).isNotEmpty())
-        assertTrue(SafetyPolicy.checkJob(Programs.manual(5, 0, Direction.CLOCKWISE, 60_000, Accessory.WHISK), null).isNotEmpty())
-        assertTrue(SafetyPolicy.checkJob(Programs.knead(121_000), null).isNotEmpty())
-        assertTrue(SafetyPolicy.checkJob(Programs.toast(841_000), null).isNotEmpty())
-        assertTrue(SafetyPolicy.checkJob(Programs.steam(), null).isEmpty())
+        assertTrue(SafetyPolicy.checkJob(Programs.manual(7, 0, Direction.CLOCKWISE, 16 * 60_000), HeatState(), ConnectCodec).isNotEmpty())
+        assertTrue(SafetyPolicy.checkJob(Programs.manual(5, 0, Direction.CLOCKWISE, 60_000, Accessory.WHISK), HeatState(), ConnectCodec).isNotEmpty())
+        assertTrue(SafetyPolicy.checkJob(Programs.knead(121_000), HeatState(), ConnectCodec).isNotEmpty())
+        assertTrue(SafetyPolicy.checkJob(Programs.toast(841_000), HeatState(), ConnectCodec).isNotEmpty())
+        assertTrue(SafetyPolicy.checkJob(Programs.steam(), HeatState(), ConnectCodec).isEmpty())
     }
 
     @Test fun adjustDirectionGoesThroughStop() {
@@ -615,5 +618,78 @@ class ControllerTest {
         val frame = b.c.tick()
         assertEquals(0, frame[4].toInt())
         assertEquals(Mcc.TX_SIZE, frame.size)
+    }
+
+    // ------------------------------------------------------------------ base qui ment au repos
+
+    /**
+     * Codec d'essai : une base qui exécute tout, mais dont la température mesurée ne vaut rien. C'est le
+     * seul trait qui compte ici ; le protocole reste celui du Connect.
+     */
+    private object UnreliableTempCodec : BoardCodec by ConnectCodec {
+        override val temperatureReliable: Boolean get() = false
+    }
+
+    /** Sur une telle base, une présomption sans mesure suffit à interdire le Turbo. */
+    @Test fun aPresumptionWithoutAnyMeasurementRefusesTurbo() {
+        val refus = SafetyPolicy.checkSetting(
+            Programs.turboSetting(), JobKind.TURBO, Accessory.BLADE,
+            HeatState(measuredC = 0, mayBeHot = true), false, UnreliableTempCodec,
+        )
+        assertTrue(refus.map { it.code }.contains("turbo_hot"))
+        // Et le refus ne cite aucune température : il n'y en a pas d'exploitable à citer.
+        assertFalse(refus.first { it.code == "turbo_hot" }.message.contains("°C ("))
+    }
+
+    /** La même base, présomption levée : le Turbo repart. Sans cela la garde serait un blocage, pas une règle. */
+    @Test fun clearingThePresumptionGivesTurboBack() {
+        val ok = SafetyPolicy.checkSetting(
+            Programs.turboSetting(), JobKind.TURBO, Accessory.BLADE,
+            HeatState(measuredC = 0, mayBeHot = false), false, UnreliableTempCodec,
+        )
+        assertTrue(ok.toString(), ok.isEmpty())
+    }
+
+    /** Un zéro mesuré sur une base fiable vaut « froid » : aucune régression pour le Connect. */
+    @Test fun aMeasuredZeroStillMeansColdOnAReliableBoard() {
+        val ok = SafetyPolicy.checkSetting(
+            Programs.turboSetting(), JobKind.TURBO, Accessory.BLADE,
+            HeatState.measured(0), false, ConnectCodec,
+        )
+        assertTrue(ok.toString(), ok.isEmpty())
+    }
+
+    /** Mixage rapide : la présomption seule exige la confirmation, et le message ne cite pas de degrés. */
+    @Test fun aPresumptionAloneAsksToConfirmAFastBlend() {
+        val setting = Setting(Operation.STANDARD, 7, 0, Direction.CLOCKWISE)
+        val refus = SafetyPolicy.checkSetting(
+            setting, JobKind.MANUAL, Accessory.BLADE,
+            HeatState(measuredC = 0, mayBeHot = true), false, UnreliableTempCodec,
+        )
+        assertTrue(refus.map { it.code }.contains(SafetyPolicy.HOT_BLEND))
+        val confirme = SafetyPolicy.checkSetting(
+            setting, JobKind.MANUAL, Accessory.BLADE,
+            HeatState(measuredC = 0, mayBeHot = true), true, UnreliableTempCodec,
+        )
+        assertTrue(confirme.toString(), confirme.isEmpty())
+    }
+
+    /** Le Connect ne présume jamais : la mesure fait foi de bout en bout. */
+    @Test fun theConnectNeverPresumesHeat() {
+        val b = Bench().ready().loaded()
+        assertTrue(b.c.startJob(Programs.manual(1, 13, Direction.CLOCKWISE, 300_000)).ok)
+        b.step(200_000)
+        assertFalse("la sonde répond : rien à présumer", b.c.contentMayBeHot)
+        assertTrue("et elle dit chaud", b.snap.hot)
+    }
+
+    /** Les bornes de réglage viennent de la base pilotée, et non du Connect écrit en dur. */
+    @Test fun rangesComeFromTheDrivenBoard() {
+        val refus = SafetyPolicy.checkSetting(
+            Setting(Operation.STANDARD, ConnectCodec.maxSpeed + 1, 0, Direction.CLOCKWISE),
+            JobKind.MANUAL, Accessory.BLADE, HeatState.measured(20), false, ConnectCodec,
+        )
+        assertTrue(refus.map { it.code }.contains("speed_range"))
+        assertTrue(refus.first { it.code == "speed_range" }.message.contains("${ConnectCodec.maxSpeed}"))
     }
 }

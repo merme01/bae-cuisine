@@ -5,6 +5,7 @@ import android.view.View
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import app.toque.core.protocol.ConnectCodec
 import app.toque.core.cook.StepDoses
 import app.toque.core.i18n.I18n
 import app.toque.core.i18n.tr
@@ -436,7 +437,7 @@ class CookScreen(a: MainActivity, private val recipe: Recipe, startStep: Int, pr
             accessory = machines[0].accessory,
             hotBlendConfirmed = hotBlendOk,
         )
-        return spec.takeIf { SafetyPolicy.checkJob(it, null).isEmpty() }
+        return spec.takeIf { SafetyPolicy.checkJob(it, a.snapshot.heat, ConnectCodec).isEmpty() }
     }
 
     /**

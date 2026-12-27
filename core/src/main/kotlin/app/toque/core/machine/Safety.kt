@@ -2,6 +2,8 @@ package app.toque.core.machine
 
 import app.toque.core.i18n.tr
 import app.toque.core.i18n.trKey
+import app.toque.core.protocol.BoardCodec
+import app.toque.core.protocol.BoardProgram
 import app.toque.core.protocol.Direction
 import app.toque.core.protocol.Mcc
 import app.toque.core.protocol.Operation
@@ -14,14 +16,40 @@ enum class Accessory(private val fr: String, val maxSpeed: Int) {
     val label: String get() = tr(fr)
 }
 
-/** Réglage machine transmis à la base pendant une phase. */
+/**
+ * Réglage machine transmis à la base pendant une phase.
+ *
+ * [program] et [smartTemperatureLevel] sont les deux voies par lesquelles un réglage atteint ce que
+ * la base sait faire et que le trio vitesse / niveau / sens ne sait pas dire. Tous deux sont nuls
+ * par défaut, et une base qui ne les connaît pas les refuse au lieu de les ignorer
+ * (cf. [BoardCodec]) : c'est `BoardOffer` qui les pose, jamais un écran.
+ *
+ * @property program programme imposé de la base par lequel cette phase doit passer, ou `null` pour
+ *   le réglage libre. Seule voie admise pour une phase chauffée à l'arrêt sur le Smart.
+ * @property smartTemperatureLevel cran de la table **du fil** quand celle de l'application n'a pas
+ *   la température voulue (les 40 °C du Smart) ; [temperatureLevel] reste alors le cran de
+ *   l'application le plus proche en dessous, et la base vérifie la cohérence des deux.
+ */
 data class Setting(
     val operation: Operation,
     val speed: Int,
     val temperatureLevel: Int,
     val direction: Direction,
+    val program: BoardProgram? = null,
+    val smartTemperatureLevel: Int? = null,
 ) {
     val heated: Boolean get() = temperatureLevel > 0
+    /**
+     * Degrés correspondant au cran demandé, **dans la table du Connect**.
+     *
+     * Règle de toute l'application, écrite ici parce que c'est ici qu'elle se lit : un
+     * `temperatureLevel` est **toujours** un cran de la table du Connect ([Mcc.TEMPERATURE_LEVELS]),
+     * quel que soit le robot piloté. La traduction vers la table de la base réelle se fait au seul
+     * endroit qui touche le fil, `SmartCodec.smartLevelForToqueLevel`, et elle se fait **par valeur en
+     * degrés**, pas par numéro de cran. Le cran 40 °C que la base Smart connaît en propre, absent de
+     * la table d'origine, se demande donc à côté, par [smartTemperatureLevel] : ce que renvoie
+     * `temperatureC` est alors le cran de l'application en dessous (37 °C), pas la consigne réelle.
+     */
     val temperatureC: Int get() = Mcc.celsiusForLevel(temperatureLevel)
     val isRest: Boolean get() = operation == Operation.STOP
 
@@ -31,7 +59,7 @@ data class Setting(
     }
 }
 
-enum class JobKind(private val fr: String) {
+enum class JobKind(val fr: String) {
     MANUAL(trKey("Cuisson manuelle")),
     KNEAD(trKey("Pétrir")),
     STEAM(trKey("Vapeur")),
@@ -63,6 +91,14 @@ data class JobSpec(
  * Ignorer le poids vaut « on ne sait pas », et le mode sûr est alors de **ne pas refuser** : un refus
  * fondé sur l'ignorance n'empêche aucun dégât et interdirait de cuisiner. La règle ne tranche donc que
  * sur un poids net connu.
+ *
+ * **Le sens de l'inconnu est ici l'inverse de celui de [HeatState], et ce n'est pas une incohérence.**
+ * Pour la température, ignorer vaut « peut-être brûlant » : le mode sûr est de *refuser*, parce qu'une
+ * lame lancée dans une soupe bouillante éclabousse. Pour le poids, ignorer vaut « on ne sait pas » et le
+ * mode sûr est de *ne pas refuser* : un refus fondé sur l'ignorance interdirait toute chauffe sur une
+ * base qui pèse brut et dont le bol vide n'a jamais été pesé, sans rien prouver — un poids inconnu ne
+ * dit pas que le bol est vide. Dans les deux cas la règle choisit le défaut qui ne nuit pas ; les
+ * défauts diffèrent parce que les dégâts diffèrent.
  */
 data class LoadState(val netWeightG: Int? = null) {
     /** Bol dont on sait — mesure à l'appui — qu'il n'a pas de quoi absorber une chauffe. */
@@ -73,6 +109,33 @@ data class LoadState(val netWeightG: Int? = null) {
         val UNKNOWN = LoadState(null)
         /** Poids net connu, bol déduit. */
         fun net(grams: Int) = LoadState(grams)
+    }
+}
+
+/**
+ * Ce que l'on sait de la chaleur du contenu du bol.
+ *
+ * Sur une base dont la température mesurée n'est pas exploitable (le Smart renvoie 0 °C dès qu'elle
+ * ne chauffe pas, contenu bouillant compris), une mesure nulle ou absente ne vaut **jamais**
+ * « froid » : [mayBeHot] porte alors la présomption, armée par le contrôleur dès qu'une chauffe a
+ * eu lieu. Une mesure positive, elle, reste vraie sur les deux bases (la base sous-estime, elle ne
+ * surestime pas) : elle sert donc toujours.
+ */
+data class HeatState(
+    /** Température mesurée par la base, ou `null` quand on n'a aucun échantillon. */
+    val measuredC: Int? = null,
+    /** Contenu à traiter comme chaud faute de mesure exploitable. */
+    val mayBeHot: Boolean = false,
+) {
+    /** Contenu chaud au sens des règles : mesuré chaud, ou présumé chaud. */
+    val hot: Boolean get() = mayBeHot || (measuredC != null && measuredC >= Limits.HOT_C)
+
+    /** Température à citer dans un refus, ou `null` quand seule la présomption parle. */
+    val shownC: Int? get() = measuredC?.takeIf { it >= Limits.HOT_C }
+
+    companion object {
+        /** Base dont la mesure est exploitable : elle dit tout, y compris le froid. */
+        fun measured(celsius: Int?) = HeatState(celsius, mayBeHot = false)
     }
 }
 
@@ -127,12 +190,16 @@ object SafetyPolicy {
         setting: Setting,
         kind: JobKind,
         accessory: Accessory,
-        actualTemperatureC: Int?,
+        heat: HeatState,
         hotBlendConfirmed: Boolean,
+        codec: BoardCodec,
     ): List<Violation> {
         val v = ArrayList<Violation>(2)
-        if (setting.speed !in 0..10) v += Violation("speed_range", tr("Vitesse hors plage (0 à 10)"))
-        if (setting.temperatureLevel !in 0..19) v += Violation("temp_range", tr("Température hors table"))
+        // Bornes de la base pilotée, jamais celles du Connect en dur.
+        if (setting.speed !in 0..codec.maxSpeed)
+            v += Violation("speed_range", tr("Vitesse hors plage (0 à %d)", codec.maxSpeed))
+        if (setting.temperatureLevel !in 0 until codec.temperatureLevelCount)
+            v += Violation("temp_range", tr("Température hors table"))
         if (v.isNotEmpty()) return v
         if (setting.isRest) return v
 
@@ -168,17 +235,32 @@ object SafetyPolicy {
                 if (setting.speed != 10) v += Violation("turbo_speed", tr("Turbo = vitesse 10"))
                 if (setting.heated) v += Violation("turbo_heat", tr("Turbo sans chauffe uniquement"))
                 if (setting.direction != Direction.CLOCKWISE) v += Violation("turbo_dir", tr("Turbo en sens normal uniquement"))
-                if (actualTemperatureC != null && actualTemperatureC >= Limits.HOT_C)
-                    v += Violation("turbo_hot", tr("Turbo interdit : contenu à %d °C (≥ %d °C)", actualTemperatureC, Limits.HOT_C))
+                if (heat.hot) v += Violation("turbo_hot", heat.shownC?.let {
+                    tr("Turbo interdit : contenu à %d °C (≥ %d °C)", it, Limits.HOT_C)
+                // « Retirez le bol » seul serait un contresens dangereux : la règle conclut que le
+                // retrait a **emporté le contenu**. Soulever le bol plein et le reposer ne refroidit
+                // rien (et le contrôleur réarme alors la présomption, cf. MachineController).
+                } ?: tr("Turbo interdit : le bol a chauffé et cette base ne mesure pas le refroidissement. Videz le bol de son contenu chaud pour repartir d'un contenu froid : le soulever puis le reposer plein ne change rien."))
             }
         }
         if (setting.speed > accessory.maxSpeed)
             v += Violation("accessory_speed", tr("%s : vitesse %d maximum", accessory.label, accessory.maxSpeed))
         if (accessory == Accessory.WHISK && kind == JobKind.TURBO)
             v += Violation("accessory_turbo", tr("Pas de Turbo avec le fouet"))
-        if (kind != JobKind.TURBO && actualTemperatureC != null && actualTemperatureC >= Limits.HOT_C &&
-            setting.speed >= 4 && !hotBlendConfirmed
-        ) v += Violation(HOT_BLEND, tr("Contenu chaud (%d °C) : confirmez le mixage à vitesse %d", actualTemperatureC, setting.speed))
+        if (kind != JobKind.TURBO && heat.hot && setting.speed >= 4 && !hotBlendConfirmed)
+            v += Violation(HOT_BLEND, heat.shownC?.let {
+                tr("Contenu chaud (%d °C) : confirmez le mixage à vitesse %d", it, setting.speed)
+            } ?: tr("Le bol a chauffé et cette base ne mesure pas le refroidissement : confirmez le mixage à vitesse %d", setting.speed))
+        // Croisement avec la base pilotée : un réglage qu'elle refuserait ne doit jamais atteindre le
+        // fil (sinon `encodeTx` lève et le pilotage part en alerte interne, programme déjà commencé).
+        if (!codec.supports(setting.operation))
+            v += Violation("board_operation", tr("%s : programme absent de la base moteur de ce robot", kind.label))
+        else if (!codec.accepts(
+                setting.operation, setting.speed, setting.temperatureLevel, setting.direction,
+                setting.program, setting.smartTemperatureLevel,
+            )
+        )
+            v += Violation("board_setting", tr("Réglage refusé par la base moteur de ce robot"))
         return v
     }
 
@@ -194,7 +276,7 @@ object SafetyPolicy {
         }
     }
 
-    fun checkJob(spec: JobSpec, actualTemperatureC: Int?): List<Violation> {
+    fun checkJob(spec: JobSpec, heat: HeatState, codec: BoardCodec): List<Violation> {
         val v = ArrayList<Violation>()
         if (spec.phases.isEmpty()) v += Violation("no_phase", tr("Programme vide"))
         if (spec.phases.all { it.setting.isRest }) v += Violation("only_rest", tr("Aucune phase active"))
@@ -203,7 +285,7 @@ object SafetyPolicy {
         if (spec.totalMs > max) v += Violation("too_long", tr("Durée maximale : %s", formatDuration(max)))
         for (p in spec.phases) {
             if (p.durationMs <= 0) v += Violation("phase_duration", tr("Phase de durée nulle"))
-            for (x in checkSetting(p.setting, spec.kind, spec.accessory, actualTemperatureC, spec.hotBlendConfirmed))
+            for (x in checkSetting(p.setting, spec.kind, spec.accessory, heat, spec.hotBlendConfirmed, codec))
                 if (v.none { it.code == x.code }) v += x
         }
         return v

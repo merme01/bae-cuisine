@@ -4,6 +4,7 @@ import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
+import app.toque.core.protocol.ConnectCodec
 import app.toque.core.i18n.tr
 import app.toque.core.i18n.trKey
 import app.toque.core.machine.Accessory
@@ -221,7 +222,7 @@ class ManualScreen(a: MainActivity, preset: app.toque.core.recipes.StepMachine? 
         accRow.removeAllViews()
         accRow.addView(Parts.segments(c, listOf(Accessory.BLADE.label, Accessory.WHISK.label), if (accessory == Accessory.WHISK) 1 else 0, 54) { setAccessory(if (it == 1) Accessory.WHISK else Accessory.BLADE) }, Ui.lp(Ui.u(180), Ui.WRAP))
 
-        val v = SafetyPolicy.checkJob(spec(), if (a.snapshot.hasSample) a.snapshot.actualTempC else null)
+        val v = SafetyPolicy.checkJob(spec(), a.snapshot.heat, ConnectCodec)
             .filter { it.code != SafetyPolicy.HOT_BLEND }
         hint.text = v.firstOrNull()?.message ?: if (a.snapshot.hot && speed >= 4) tr("Contenu chaud : confirmation demandée") else ""
         Ui.setButtonEnabled(startBtn, v.isEmpty())
@@ -267,7 +268,7 @@ class ManualScreen(a: MainActivity, preset: app.toque.core.recipes.StepMachine? 
     }
 
     private fun refreshHintOnly() {
-        val v = SafetyPolicy.checkJob(spec(), if (a.snapshot.hasSample) a.snapshot.actualTempC else null)
+        val v = SafetyPolicy.checkJob(spec(), a.snapshot.heat, ConnectCodec)
             .filter { it.code != SafetyPolicy.HOT_BLEND }
         hint.text = v.firstOrNull()?.message ?: if (a.snapshot.hot && speed >= 4) tr("Contenu chaud : confirmation demandée") else ""
     }

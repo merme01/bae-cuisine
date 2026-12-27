@@ -53,6 +53,11 @@ data class Snapshot(
     val jobReverse: Boolean = false,
     val accessory: String = Accessory.BLADE.name,
     val hotBlendConfirmed: Boolean = false,
+    /**
+     * Contenu à traiter comme chaud faute de mesure exploitable, sur une base qui annonce 0 °C au
+     * repos même avec un bol bouillant. Toujours faux sur le Connect, dont la sonde répond.
+     */
+    val contentMayBeHot: Boolean = false,
     val turboActive: Boolean = false,
     val wireOperation: String = "STOP",
     val wireSpeed: Int = 0,
@@ -68,7 +73,19 @@ data class Snapshot(
     val kind: JobKind? get() = if (jobKind.isEmpty()) null else JobKind.valueOf(jobKind)
     val running: Boolean get() = state == JobState.RUNNING || state == JobState.STARTING || state == JobState.STOPPING
     val busy: Boolean get() = running || state == JobState.PAUSED || turboActive
-    val hot: Boolean get() = hasSample && actualTempC >= Limits.HOT_C
+    /**
+     * Contenu chaud au sens des règles : mesuré chaud, **ou** présumé chaud faute de mesure. Les deux
+     * comptent ; sur une base qui ment au repos, la seule mesure dirait « froid » sur un bol bouillant.
+     */
+    val hot: Boolean get() = contentMayBeHot || (hasSample && actualTempC >= Limits.HOT_C)
+
+    /**
+     * Ce que les règles doivent savoir de la chaleur du contenu, d'après ce cliché.
+     *
+     * Les écrans passent par ici plutôt que par [actualTempC] : une base qui ment au repos annonce
+     * 0 °C sur un bol bouillant, et un écran qui lirait la mesure seule proposerait le Turbo.
+     */
+    val heat: HeatState get() = HeatState(actualTempC.takeIf { hasSample }, contentMayBeHot)
 
     /**
      * `Any?` et non `Any` : [netLoadG] est nul quand le poids est inconnu, et cette absence doit
@@ -88,7 +105,7 @@ data class Snapshot(
         "endReason" to endReason, "phaseIndex" to phaseIndex, "phaseCount" to phaseCount,
         "elapsedMs" to elapsedMs, "totalMs" to totalMs, "remainingMs" to remainingMs,
         "waitingStop" to waitingStop, "jobSpeed" to jobSpeed, "jobTempLevel" to jobTempLevel,
-        "jobReverse" to jobReverse, "accessory" to accessory, "hotBlendConfirmed" to hotBlendConfirmed,
+        "jobReverse" to jobReverse, "accessory" to accessory, "hotBlendConfirmed" to hotBlendConfirmed, "contentMayBeHot" to contentMayBeHot,
         "turboActive" to turboActive, "wireOperation" to wireOperation, "wireSpeed" to wireSpeed,
         "wireTempLevel" to wireTempLevel, "txHex" to txHex, "txFrames" to txFrames,
         "rxFrames" to rxFrames, "invalidFrames" to invalidFrames,
@@ -117,7 +134,7 @@ data class Snapshot(
                 elapsedMs = l("elapsedMs"), totalMs = l("totalMs"), remainingMs = l("remainingMs"),
                 waitingStop = b("waitingStop"), jobSpeed = i("jobSpeed"), jobTempLevel = i("jobTempLevel"),
                 jobReverse = b("jobReverse"), accessory = s("accessory").ifEmpty { Accessory.BLADE.name },
-                hotBlendConfirmed = b("hotBlendConfirmed"), turboActive = b("turboActive"),
+                hotBlendConfirmed = b("hotBlendConfirmed"), contentMayBeHot = b("contentMayBeHot"), turboActive = b("turboActive"),
                 wireOperation = s("wireOperation"), wireSpeed = i("wireSpeed"), wireTempLevel = i("wireTempLevel"),
                 txHex = s("txHex"), txFrames = l("txFrames"), rxFrames = l("rxFrames"), invalidFrames = l("invalidFrames"),
             )

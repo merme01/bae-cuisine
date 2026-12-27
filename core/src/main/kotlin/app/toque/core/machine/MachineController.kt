@@ -84,6 +84,11 @@ class ControllerConfig(
     val hotRamp: Boolean = true,
     /** Exiger le capteur du bol (bit NTC) avant tout démarrage. */
     val requireBowl: Boolean = false,
+    /**
+     * Durée d'absence du bol au terme de laquelle la présomption de contenu chaud est levée : le
+     * retrait a emporté le contenu. Une trame isolée ne suffit pas, le bit du bol pouvant sauter.
+     */
+    val bowlAbsentClearMs: Long = 1_000,
     /** Sonde du bol déjà vue en vie (mémorisé). */
     val probeSeen: Boolean = false,
     /** Remise à zéro de la balance : attente après la demande, durée de poids stable exigée, abandon. */
@@ -138,6 +143,16 @@ class MachineController(
     var probeSeen = config.probeSeen
         private set
     /**
+     * Contenu potentiellement chaud, faute de mesure exploitable (cf. [BoardCodec.temperatureReliable]).
+     * Toujours faux sur le Connect, dont la sonde répond. Cf. [updateHeatPresumption].
+     *
+     * **Armé d'emblée** sur une base dont la mesure ne dit rien : au démarrage de Bae, le bol a pu être
+     * chauffé par l'appli d'origine, ou par Bae avant un plantage. Une température inconnue ne vaut
+     * jamais « froid » : il faut avoir *constaté* le retrait du bol pour la lever.
+     */
+    var contentMayBeHot = !codec.temperatureReliable
+        private set
+    /**
      * Une tare envoyée à la base a-t-elle pu **effacer du contenu** de la lecture ?
      *
      * Une tare déplace le zéro de la balance : le contenu présent à cet instant disparaît des lectures
@@ -169,6 +184,17 @@ class MachineController(
     private var tareSentAt: Long? = null
     private var tarePending = false
     private var tareAskedAt: Long? = null
+    /** Début de l'absence du bol en cours, pour ne pas lever la présomption sur une trame isolée. */
+    private var bowlAbsentSince: Long? = null
+    /** Dernière lecture stable bol posé : ce que le bol pesait avant qu'on le retire. */
+    private var lastWeightWithBowl: Int? = null
+    /** La même, figée au début de l'absence en cours. */
+    private var weightBeforeRemoval: Int? = null
+    /**
+     * Poids qu'avait le bol quand son retrait a levé la présomption de contenu chaud ; `null` quand
+     * aucune levée n'est en attente de vérification. Cf. [updateHeatPresumption].
+     */
+    private var clearedAtWeight: Int? = null
     /** Poids stable : les capteurs sont sous le robot, un doigt sur l'écran ou le couvercle qu'on ferme pèsent aussi. */
     private var steadyWeight = 0
     private var steadySince = 0L
@@ -236,6 +262,7 @@ class MachineController(
         latest = t
         latestAtMs = now
         if (t.bowlPresent && t.actualTemperature > 0) probeSeen = true
+        updateHeatPresumption(t, now)
         if (Math.abs(t.weight - steadyWeight) > STEADY_G) {
             steadyWeight = t.weight
             steadySince = now
@@ -298,6 +325,15 @@ class MachineController(
         val wasUp = transportUp
         transportUp = false
         parser.reset()
+        bowlAbsentSince = null
+        lastWeightWithBowl = null
+        weightBeforeRemoval = null
+        clearedAtWeight = null
+        // Après une coupure on ne sait plus rien : même expression qu'à la construction de
+        // [contentMayBeHot]. Sans cela, un bol chaud retiré (présomption levée), une liaison qui
+        // saute et revient, puis le bol reposé plein : le réarmement est sauté (`bowlAbsentSince` a
+        // été remis à zéro) et le Turbo serait accordé sur un contenu bouillant.
+        contentMayBeHot = contentMayBeHot || !codec.temperatureReliable
         if (link != LinkState.OFFLINE) setLink(LinkState.OFFLINE)
         if (wasUp && (job?.active == true || turboStartedAt != null))
             raiseFault(FaultCode.TRANSPORT_FAILED, tr("Liaison interrompue : %s", reason))
@@ -327,8 +363,12 @@ class MachineController(
         } else {
             stopSinceMs = null
         }
+        armHeatIfUnreliable(wire)
         val tare = tarePending
-        val frame = codec.encodeTx(wire.operation, wire.speed, wire.temperatureLevel, wire.direction, tare)
+        val frame = codec.encodeTx(
+            wire.operation, wire.speed, wire.temperatureLevel, wire.direction, tare,
+            program = wire.program, smartTemperatureLevel = wire.smartTemperatureLevel,
+        )
         tarePending = false
         // Tare réellement partie : jusqu'à ce qu'on ait constaté ce que la carte en a fait, un net nul
         // peut n'être que le zéro qu'elle vient de déplacer.
@@ -363,8 +403,9 @@ class MachineController(
             rampAtMs = now
             return target
         }
-        val hot = (latest?.actualTemperature ?: 0) >= Limits.HOT_C
-        val step = if (hot) (if (config.hotRamp) config.hotRampStepMs else 0L) else config.rampStepMs
+        // La présomption compte autant qu'une mesure : sur une base qui ment au repos, une montée en
+        // vitesse brusque dans un contenu peut-être bouillant est exactement ce que la rampe évite.
+        val step = if (heat().hot) (if (config.hotRamp) config.hotRampStepMs else 0L) else config.rampStepMs
         if (step <= 0) {
             rampLevel = target.speed
             rampAtMs = now
@@ -407,7 +448,59 @@ class MachineController(
         return v
     }
 
-    private fun actualTemp(): Int? = latest?.actualTemperature
+    /**
+     * Présomption de contenu chaud sur une base dont la température ment au repos.
+     *
+     * Inerte dès que la base mesure vraiment ([BoardCodec.temperatureReliable]) : le Connect sort ici
+     * à la première ligne et rien de ce qui suit ne le concerne.
+     *
+     * Elle ne se lève que sur un retrait du bol **constaté dans la durée** : le retrait emporte le
+     * contenu chaud avec lui. Elle se réarme si le bol revient en pesant ce qu'il pesait en partant,
+     * car il n'a alors pas été vidé — soulever un bol plein et le reposer ne refroidit rien.
+     */
+    private fun updateHeatPresumption(t: Telemetry, now: Long) {
+        if (codec.temperatureReliable) return
+        if (!t.bowlPresent) {
+            val since = bowlAbsentSince ?: now.also {
+                bowlAbsentSince = it
+                weightBeforeRemoval = lastWeightWithBowl
+            }
+            if (now - since >= config.bowlAbsentClearMs && contentMayBeHot) {
+                contentMayBeHot = false
+                clearedAtWeight = weightBeforeRemoval
+            }
+            return
+        }
+        if (bowlAbsentSince != null) {
+            // Le bol revient. S'il pèse ce qu'il pesait en partant, il n'a pas été vidé. Un poids
+            // **déjà nul** avant le retrait ne prouve rien : un bol qui ne pesait rien revient
+            // forcément « au même poids », vidé ou non. On ne réarme que sur une comparaison qui a
+            // un sens.
+            val before = clearedAtWeight
+            // Au **retour**, c'est bien la lecture instantanée qui sert : [steadyWeight] n'est remis
+            // à jour qu'après cet appel et vaudrait encore le poids « bol absent », ce qui raterait
+            // le réarmement.
+            if (before != null && before > TARE_SAME_G && Math.abs(t.weight - before) <= TARE_SAME_G)
+                contentMayBeHot = true
+            clearedAtWeight = null
+            weightBeforeRemoval = null
+        }
+        bowlAbsentSince = null
+        // Le poids **établi**, pas la lecture instantanée : les jauges de contrainte et le bit du bol
+        // ne changent pas au même instant, et la trame prise au moment où le bol commence à se
+        // soulever peut lire bien en deçà du poids réel. Comparée telle quelle, elle ferait rater le
+        // réarmement — une fausse négation, c'est-à-dire le mauvais sens.
+        lastWeightWithBowl = steadyWeight
+        if (t.heaterOn || t.targetTemperatureLevel > 0 || t.actualTemperature >= Limits.HOT_C) contentMayBeHot = true
+    }
+
+    /** Même présomption, armée dès la commande : la chauffe est demandée avant d'être constatée. */
+    private fun armHeatIfUnreliable(wire: Setting) {
+        if (!codec.temperatureReliable && wire.temperatureLevel > 0) contentMayBeHot = true
+    }
+
+    /** Ce que l'on sait de la chaleur du contenu : la mesure, et la présomption quand elle ment. */
+    private fun heat(): HeatState = HeatState(latest?.actualTemperature, contentMayBeHot)
 
     /** Jamais de chauffe à l'aveugle : sans bol, ou avec une sonde dont on n'a encore jamais vu de mesure. */
     /**
@@ -488,7 +581,7 @@ class MachineController(
         if (j != null && !j.ended) return Verdict.refuse("busy", tr("Un programme est déjà en cours"))
         if (turboStartedAt != null) return Verdict.refuse("busy", tr("Turbo en cours"))
         val v = ArrayList(baseChecks(now))
-        v += SafetyPolicy.checkJob(spec, actualTemp())
+        v += SafetyPolicy.checkJob(spec, heat(), codec)
         if (spec.phases.any { it.setting.heated }) { v += probeCheck(); v += dryHeatCheck() }
         if (v.isNotEmpty()) return Verdict.refuse(v)
         job = ActiveJob(spec, now)
@@ -509,7 +602,7 @@ class MachineController(
         if (hotBlendConfirmed && !j.spec.hotBlendConfirmed) j.spec = j.spec.copy(hotBlendConfirmed = true)
         val v = ArrayList(baseChecks(now))
         if (!j.phase.setting.isRest)
-            v += SafetyPolicy.checkSetting(j.phase.setting, j.spec.kind, j.spec.accessory, actualTemp(), j.spec.hotBlendConfirmed)
+            v += SafetyPolicy.checkSetting(j.phase.setting, j.spec.kind, j.spec.accessory, heat(), j.spec.hotBlendConfirmed, codec)
         if (j.spec.phases.any { it.setting.heated }) v += probeCheck()
         if (v.isNotEmpty()) return Verdict.refuse(v)
         j.state = JobState.STARTING
@@ -562,7 +655,7 @@ class MachineController(
             totalMs = newTotal,
             hotBlendConfirmed = j.spec.hotBlendConfirmed || hotBlendConfirmed,
         )
-        val v = ArrayList(SafetyPolicy.checkJob(spec, actualTemp()))
+        val v = ArrayList(SafetyPolicy.checkJob(spec, heat(), codec))
         if (s.heated) v += probeCheck()
         // Seulement si ce réglage *introduit* la chauffe : voir le KDoc de SafetyPolicy.checkDryHeatStart.
         if (s.heated && !old.heated) v += dryHeatCheck()
@@ -580,7 +673,7 @@ class MachineController(
         val v = ArrayList(baseChecks(now))
         val t = latest
         if (v.isEmpty() && t != null && !t.motorStopped) v += Violation("moving", tr("Attendez l'arrêt complet du moteur"))
-        v += SafetyPolicy.checkSetting(Programs.turboSetting(), JobKind.TURBO, accessory, actualTemp(), false)
+        v += SafetyPolicy.checkSetting(Programs.turboSetting(), JobKind.TURBO, accessory, heat(), false, codec)
         if (v.isNotEmpty()) return Verdict.refuse(v)
         turboStartedAt = now
         return Verdict.OK
@@ -704,7 +797,7 @@ class MachineController(
         val s = j.phase.setting
         if (s.isRest) return true
         val v = ArrayList(baseChecks(now))
-        v += SafetyPolicy.checkSetting(s, j.spec.kind, j.spec.accessory, actualTemp(), j.spec.hotBlendConfirmed)
+        v += SafetyPolicy.checkSetting(s, j.spec.kind, j.spec.accessory, heat(), j.spec.hotBlendConfirmed, codec)
         if (v.isEmpty()) return true
         val reason = if (latest?.lidOpen == true) PauseReason.LID else PauseReason.SAFETY
         pauseJob(j, reason, now, v.first().message)
@@ -821,6 +914,7 @@ class MachineController(
             jobReverse = s?.direction == Direction.COUNTER_CLOCKWISE,
             accessory = j?.spec?.accessory?.name ?: Accessory.BLADE.name,
             hotBlendConfirmed = j?.spec?.hotBlendConfirmed ?: false,
+            contentMayBeHot = contentMayBeHot,
             turboActive = turboStartedAt != null,
             wireOperation = lastWire.operation.name,
             wireSpeed = lastWire.speed,
