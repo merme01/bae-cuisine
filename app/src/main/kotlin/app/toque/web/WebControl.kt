@@ -74,7 +74,7 @@ object WebControl {
     /** Lance une recette sur l'écran du robot ; message de refus ou null. */
     fun cook(id: String, hotBlendOk: Boolean, at: Int = 0, remainingMs: Long = 0, scale: Double = 1.0): String? {
         val s = cook?.service ?: return tr("Moteur de recettes arrêté (Réglages › Appli téléphone).")
-        val o = s.command("/api/cook", mapOf("id" to id, "hotBlendOk" to hotBlendOk, "at" to at, "remainingMs" to remainingMs, "scale" to scale, "screen" to true)) ?: return tr("Commande inconnue")
+        val o = s.command("/api/cook", mapOf("id" to id, "hotBlendOk" to hotBlendOk, "at" to at, "remainingMs" to remainingMs, "scale" to scale), fromScreen = true) ?: return tr("Commande inconnue")
         return if (o.status == 200) null else (o.body as? Map<*, *>)?.get("error")?.toString() ?: tr("Refusé")
     }
 

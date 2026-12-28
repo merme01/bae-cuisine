@@ -421,4 +421,104 @@ class CookRoutesTest {
         assertEquals("Bon", again.notesJson()["notes"].obj()["soupe"].obj()["note"])
         assertTrue(again.rev > 1)
     }
+
+    // ------------------------------------------------------------------ WEB-N1 / WEB-N2 : chauffe à distance
+
+    /** Recette qui chauffe dès sa première étape, chargée avant (« Mettre … » puis « Faire fondre. » enchaîné). */
+    private fun fondre() {
+        recipes["fondre"] = Recipe(id = "fondre", title = "Chocolat fondu",
+            steps = listOf(Step("Mettre 80 g de chocolat.", weigh = Weigh("chocolat", 80)), Step("Faire fondre.", StepMachine(StepProgram.MANUAL, 180, 1, 50))))
+    }
+
+    /**
+     * **WEB-N1** : une recette lancée **depuis l'écran du robot** n'est pas une chauffe à distance. L'écran passe
+     * par `WebService.command(…, fromScreen = true)` (WebControl.cook) ; seul `Safety.kt` juge alors, comme
+     * pour le mode manuel du robot. Le même lancement depuis le téléphone reste refusé.
+     */
+    @Test fun aRecipeLaunchedFromTheRobotScreenIsNotARemoteHeat() {
+        recipes["chaud"] = Recipe(id = "chaud", title = "Beurre fondu", steps = listOf(Step("Faire fondre.", StepMachine(StepProgram.MANUAL, 120, 1, 100))))
+        val t = token()
+        // 80 g mesurés : accepté devant le robot, refusé du téléphone
+        snap = snap.copy(weightG = 80, weightKnown = true, netLoadG = 80); engine.tick(0, snap)
+        assertEquals(409, post("/api/cook", "{\"id\":\"chaud\"}", t).status)
+        assertEquals(200, service.command("/api/cook", mapOf("id" to "chaud"), fromScreen = true)!!.status)
+        assertEquals("robot", engine.view()!!["from"])
+        engine.abort(); engine.control("clear")
+        // poids inconnu (Smart jamais pesé) : même chose
+        snap = snap.copy(weightG = 600, weightKnown = false, netLoadG = null); engine.tick(100, snap)
+        assertEquals(WebService.WEIGHT_UNSUPERVISED, json(post("/api/cook", "{\"id\":\"chaud\"}", t))["code"])
+        assertEquals(200, service.command("/api/cook", mapOf("id" to "chaud"), fromScreen = true)!!.status)
+    }
+
+    /** **WEB-B2** : le corps envoyé par le téléphone ne peut pas se dire « écran du robot ». */
+    @Test fun thePhoneCannotClaimToBeTheRobotScreen() {
+        recipes["chaud"] = Recipe(id = "chaud", title = "Beurre fondu", steps = listOf(Step("Faire fondre.", StepMachine(StepProgram.MANUAL, 120, 1, 100))))
+        val t = token()
+        snap = snap.copy(weightG = 80, weightKnown = true, netLoadG = 80); engine.tick(0, snap)
+        assertEquals(409, post("/api/cook", "{\"id\":\"chaud\",\"screen\":true}", t).status)
+        snap = snap.copy(weightG = 600, netLoadG = 600); engine.tick(100, snap)
+        assertEquals(200, post("/api/cook", "{\"id\":\"chaud\",\"screen\":true}", t).status)
+        assertEquals("téléphone", engine.view()!!["from"])
+    }
+
+    /** **WEB-N2** : Vapeur et Rissoler chauffent (niveaux 17 et 19), la garde distante les voit. */
+    @Test fun steamAndToastAreRemoteHeatsToo() {
+        val t = token()
+        snap = snap.copy(weightG = 30, weightKnown = true, netLoadG = 30); engine.tick(0, snap)
+        for (p in listOf("vapeur", "rissoler")) {
+            val r = post("/api/manual", "{\"program\":\"$p\",\"seconds\":600}", t)
+            assertEquals(p, 409, r.status)
+            assertEquals(p, WebService.WEIGHT_UNSUPERVISED, json(r)["code"])
+        }
+        snap = snap.copy(weightG = 600, weightKnown = false, netLoadG = null); engine.tick(100, snap)
+        assertEquals(409, post("/api/manual", "{\"program\":\"rissoler\",\"seconds\":600}", t).status)
+        // le pétrissage ne chauffe pas : rien à prouver
+        assertEquals(200, post("/api/manual", "{\"program\":\"petrir\",\"seconds\":60}", t).status)
+    }
+
+    /** **WEB-N2** : une chauffe enchaînée seule après une première étape à froid est jugée au lancement. */
+    @Test fun aHeatChainedAfterAColdFirstStepIsGuardedAtLaunch() {
+        recipes["chaine"] = Recipe(id = "chaine", title = "Chaîne",
+            steps = listOf(Step("Mettre 50 g d'oignon.", weigh = Weigh("oignon", 50)), Step("Mixer.", StepMachine(StepProgram.MANUAL, 5, 5)), Step("Cuire.", StepMachine(StepProgram.MANUAL, 600, 1, 100))))
+        val plan = app.toque.core.cook.StepAnalysis.plan(recipes["chaine"]!!)
+        assertEquals("auto", plan.steps[2].stop)        // le cas décrit : la chauffe part sans geste
+        val t = token()
+        snap = snap.copy(weightG = 600, weightKnown = false, netLoadG = null); engine.tick(0, snap)
+        // reprise à l'étape du mixage (« at » = 1) : l'étape 2 chaufferait sans personne
+        assertEquals(409, post("/api/cook", "{\"id\":\"chaine\",\"at\":1}", t).status)
+        assertNull(engine.view())
+        // une première étape qui attend un geste ne chauffe rien au lancement
+        assertEquals(200, post("/api/cook", "{\"id\":\"chaine\"}", t).status)
+    }
+
+    /**
+     * **WEB-N2** : « J'ai ajouté » / « Reprendre » envoyés du téléphone, quand ils font partir une chauffe, sont
+     * des chauffes à distance — jugées sur le bol **à cet instant**, c'est-à-dire avec ce qui vient d'être versé.
+     * Le même geste sur l'écran du robot (WebControl.control → moteur) n'est pas concerné.
+     */
+    @Test fun addedFromThePhoneThatStartsAHeatIsGuarded() {
+        fondre()
+        val t = token()
+        snap = snap.copy(weightG = 0, weightKnown = true, netLoadG = 0); engine.tick(0, snap)
+        assertEquals(200, post("/api/cook", "{\"id\":\"fondre\"}", t).status)
+        assertEquals("add", engine.view()!!["phase"])
+        // rien n'a été versé : refus, et le moteur attend toujours
+        val vide = post("/api/control", "{\"action\":\"added\"}", t)
+        assertEquals(409, vide.status)
+        assertEquals(SafetyPolicy.DRY_HEAT, json(vide)["code"])
+        assertEquals("add", engine.view()!!["phase"])
+        // 80 g versés : moins de 150 g, personne devant
+        snap = snap.copy(weightG = 80, netLoadG = 80); engine.tick(100, snap)
+        assertEquals(409, post("/api/control", "{\"action\":\"added\"}", t).status)
+        // devant le robot, le même geste passe (Safety.kt seul juge)
+        assertNull(engine.control("added"))
+        engine.abort(); engine.control("clear")
+        // et du téléphone avec un vrai contenu
+        snap = snap.copy(weightG = 600, netLoadG = 600); engine.tick(200, snap)
+        assertEquals(200, post("/api/cook", "{\"id\":\"fondre\"}", t).status)
+        assertEquals(200, post("/api/control", "{\"action\":\"added\"}", t).status)
+        // le Stop, lui, n'est jamais jugé
+        snap = snap.copy(weightG = 0, netLoadG = 0); engine.tick(300, snap)
+        assertEquals(200, post("/api/control", "{\"action\":\"stop\"}", t).status)
+    }
 }
