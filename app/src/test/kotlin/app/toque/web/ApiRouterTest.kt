@@ -64,7 +64,7 @@ class ApiRouterTest {
     }
 
     private fun json(r: Response) = Json.parse(String(r.body, Charsets.UTF_8)).obj()
-    private fun pair(ip: String = "10.0.0.5"): String = json(req("POST", "/api/pair", "{\"code\":\"${pairing.code}\",\"device\":\"iPhone\"}", ip = ip))["token"] as String
+    private fun pair(ip: String = "10.0.0.5"): String = json(req("POST", "/api/pair", "{\"code\":\"${pairing.open()}\",\"device\":\"Mozilla/5.0 (iPhone; CPU iPhone OS 17_0)\"}", ip = ip))["token"] as String
 
     @Test fun foreignHostRefused() {
         assertEquals(421, req("GET", "/api/info", host = "evil.example").status)
@@ -157,9 +157,10 @@ class ApiRouterTest {
     }
 
     @Test fun rateLimits() {
-        repeat(90) { req("POST", "/api/pair", "{}", ip = "10.9.9.9") }   // 5 essais ratés puis bloqué : jamais 500
+        pairing.open()
+        repeat(Pairing.FREE_FAILS + 1) { req("POST", "/api/pair", "{}", ip = "10.9.9.9") }   // échecs puis ralenti : jamais 500
         assertEquals(429, req("POST", "/api/pair", "{}", ip = "10.9.9.9").status)
-        repeat(900 - 91) { req("GET", "/api/info", ip = "10.9.9.9") }
+        repeat(900 - (Pairing.FREE_FAILS + 2)) { req("GET", "/api/info", ip = "10.9.9.9") }
         assertEquals(429, req("GET", "/api/info", ip = "10.9.9.9").status)
         assertEquals(200, req("GET", "/api/info", ip = "10.9.9.8").status)
     }
@@ -220,7 +221,7 @@ class ApiRouterTest {
                 do { line = r.readLine() } while (!line.startsWith("data: "))
                 assertTrue(line.contains("\"machine\""))
             }
-            // flux de trop du même appareil : refusé avant tout envoi
+            // flux de trop du même appareil, les autres étant récents : refusé avant tout envoi
             val (s5, r5) = rawGet(port, "/api/events")
             open += s5
             assertTrue(r5.readLine().startsWith("HTTP/1.1 503"))

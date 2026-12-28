@@ -103,19 +103,23 @@ class ApiRouter(
     }
 
     private fun pair(ip: String, body: Map<String, Any?>): Response {
-        val device = (body["device"] as? String ?: "inconnu").take(60)
-        return when (val r = pairing.attempt(ip, body["code"])) {
+        val ua = (body["device"] as? String ?: "").take(200)
+        return when (val r = pairing.attempt(ip, body["code"], ua)) {
             is Pairing.Result.Paired -> {
-                backend.journal.add('I', "appairage", "téléphone appairé : $device")
+                backend.journal.add('I', "appairage", "téléphone appairé : ${Pairing.deviceName(ua)}")
                 Response.json(200, mapOf("token" to r.token))
             }
             Pairing.Result.Wrong -> {
                 backend.journal.add('A', "appairage", "essai refusé depuis $ip : code incorrect")
                 Response.error(403, tr("Code incorrect : regarde l'écran du robot."))
             }
-            Pairing.Result.Blocked -> {
-                backend.journal.add('A', "appairage", "essai refusé depuis $ip : trop d'essais")
-                Response.error(429, tr("Trop d'essais : attends 10 minutes, ou redémarre le robot pour un nouveau code."))
+            is Pairing.Result.Wait -> {
+                alertOnce("pair-wait:$ip", "appairage : trop d'essais depuis $ip, ralenti")
+                Response.error(429, tr("Trop d'essais : réessaie dans %d s.", (r.ms + 999) / 1000))
+            }
+            Pairing.Result.Closed -> {
+                alertOnce("pair-closed:$ip", "appairage : essai depuis $ip alors qu'il est fermé")
+                Response.error(403, tr("Appairage fermé : sur le robot, ouvre Réglages › Appli téléphone › Appairer un téléphone."))
             }
         }
     }
@@ -221,6 +225,7 @@ class ApiRouter(
         /** Corps JSON ; illisible ou trop imbriqué → objet vide (comme le simulateur). */
         @Suppress("UNCHECKED_CAST")
         fun parseBody(bytes: ByteArray): Map<String, Any?> = try {
+            // une requête du téléphone n'a jamais besoin de plus : refus net d'un corps « [[[[… » (COOK-M2)
             if (bytes.isEmpty()) emptyMap() else Json.parse(String(bytes, Charsets.UTF_8), maxDepth = 32) as? Map<String, Any?> ?: emptyMap()
         } catch (_: Throwable) {
             emptyMap()

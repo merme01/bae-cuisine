@@ -399,7 +399,7 @@
     });
     openSheet(
       h("h2", null, T("Appairer ce téléphone")),
-      h("p", { class: "muted" }, T("Tape le code à 6 chiffres affiché sur l'écran du robot (Réglages › Téléphones). Une seule fois par téléphone.")),
+      h("p", { class: "muted" }, T("Sur le robot : Réglages › Appli téléphone › « Appairer un téléphone ». Tape ici le code à 6 chiffres qui s'affiche. Une seule fois par téléphone.")),
       h("div", { class: "code" }, inputs), err,
       h("button", { class: "btn ghost", onclick: closeSheet }, T("Annuler")));
   }
@@ -2626,18 +2626,27 @@
     badge.hidden = !run; badge.classList.toggle("alert", !!alertPhase);
   }
   async function poll() {
+    if (document.hidden) return;   // onglet caché : pas d'interrogation chaque seconde pour rien
     let st = null;
     try { st = await api.get("/api/state"); } catch (e) { st = null; }
     onState(st);
   }
   // flux SSE : le robot pousse son état dès qu'il change ; repli sur l'interrogation chaque seconde s'il coupe
-  const live = { connected: false, es: null, timer: null };
+  const live = { connected: false, es: null, timer: null, retry: null, delay: 2000 };
   function connectLive() {
     if (!("EventSource" in window)) return startPolling();
+    clearTimeout(live.retry); live.retry = null;
     const es = new EventSource(api.base + "/api/events"); live.es = es;
-    es.onopen = () => { live.connected = true; stopPolling(); };
+    es.onopen = () => { live.connected = true; live.delay = 2000; stopPolling(); };
     es.onmessage = (e) => { try { onState(JSON.parse(e.data)); } catch (_) {} };
-    es.onerror = () => { live.connected = false; startPolling(); };   // le navigateur se reconnecte tout seul
+    es.onerror = () => {
+      live.connected = false; startPolling();
+      // refus (503…) : le navigateur abandonne pour de bon ; on retente nous-mêmes, de plus en plus espacé
+      if (es.readyState === EventSource.CLOSED && !live.retry) {
+        live.retry = setTimeout(connectLive, live.delay);
+        live.delay = Math.min(live.delay * 2, 60000);
+      }
+    };
   }
   function startPolling() { if (!live.timer) live.timer = setInterval(poll, 1000); }
   function stopPolling() { clearInterval(live.timer); live.timer = null; }
