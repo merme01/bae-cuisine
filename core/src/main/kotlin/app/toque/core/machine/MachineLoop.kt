@@ -220,7 +220,7 @@ class MachineLoop(
     }
 
     private fun suspendNow(): Boolean = call { c ->
-        if (c.busy) return@call false
+        if (!c.readyForHandover) return@call false
         suspended = true
         val t = transport
         if (t != null) {

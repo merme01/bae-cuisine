@@ -2861,4 +2861,18 @@ class ControllerTest {
         assertEquals(JobState.FINISHED.name, b.snap.jobState)
         assertTrue("${b.events}", b.events.any { it.type == EventType.JOB_FINISHED })
     }
+
+    /**
+     * MAC-B7 : le port ne se cède pas pendant que la lame ralentit encore. `busy` tombe dès le Stop ; sur le
+     * Smart, qui ne mesure aucun régime, l'arrêt n'est établi que 2 s après la trame d'arrêt.
+     */
+    @Test fun smartThePortIsNotHandedOverWhileTheBladeSlowsDown() {
+        val b = SmartBench().running()
+        b.c.stop()
+        b.step(200)
+        assertFalse(b.c.busy)
+        assertFalse("la lame tourne encore", b.c.readyForHandover)
+        b.step(3_000)
+        assertTrue(b.c.readyForHandover)
+    }
 }

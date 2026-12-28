@@ -467,6 +467,19 @@ class MachineController(
         val ended: Boolean get() = state == JobState.FINISHED || state == JobState.ABORTED
     }
 
+    /**
+     * Le port peut-il être cédé à l'appli d'origine (`MachineLoop.suspendPort`) ? Rien en cours, **et** la
+     * lame arrêtée pour de bon (MAC-B7) : [busy] tombe dès `stop()`, alors que le moteur ralentit encore —
+     * deux secondes sur le Smart, dont la base ne mesure aucun régime. Sans trame fraîche on ne sait rien du
+     * moteur et rien ne le commande plus : la liaison perdue n'empêche pas de céder le port.
+     */
+    val readyForHandover: Boolean
+        get() {
+            if (busy) return false
+            val now = clock.nowMs()
+            return !fresh(now) || motorSettled(now)
+        }
+
     /** Un programme ou un Turbo est en cours (y compris en pause ou en arrêt). */
     val busy: Boolean
         get() {

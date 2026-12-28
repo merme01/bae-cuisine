@@ -152,10 +152,19 @@ class RootSerialTransport(
         }
     }
 
+    /**
+     * Les trames s'écrivent **entières, une à la fois** (MAC-B6) : `MachineLoop.emergencyStop` écrit depuis
+     * un autre fil que la boucle, et deux trames entrelacées dans le tube n'en feraient aucune — le STOP de
+     * dernier recours compris.
+     */
+    private val writeLock = Any()
+
     override fun write(frame: ByteArray) {
-        val p = process ?: throw IOException(tr("port fermé"))
-        p.outputStream.write(frame)
-        p.outputStream.flush()
+        synchronized(writeLock) {
+            val p = process ?: throw IOException(tr("port fermé"))
+            p.outputStream.write(frame)
+            p.outputStream.flush()
+        }
     }
 
     override fun read(buffer: ByteArray): Int {
