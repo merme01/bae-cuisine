@@ -2239,12 +2239,23 @@
     function draw() {
       const { s, notes } = clampSetting(cur); cur = s;
       const st = (S.robot && S.robot.machine) || {};
-      const hotBlend = ((s.program === "manuel" && !s.tempC && s.speed >= 4) || s.program === "petrir") && (st.tempC || 0) >= 60;
+      // st.hot est le verdict du robot (Snapshot.hot) : mesure chaude OU contenu presume chaud faute de
+      // mesure exploitable. Juge sur st.tempC >= 60, cette page ne proposait jamais la case a cocher sur
+      // une base qui annonce 0 °C hors chauffe — le robot refusait, et le telephone n'avait aucun moyen
+      // de confirmer. Le texte ne cite une temperature que si c'en est une (tempKnown).
+      // Le Turbo sur chaud **présumé** se confirme désormais comme le mixage rapide (robot et page) : le
+      // refus sec rendait toute recette à étape Turbo impossible sur une base qui ne mesure rien. Mesuré
+      // chaud, en revanche, il reste refusé sec plus bas — un chiffre ne se confirme pas.
+      const hotBlend = (((s.program === "manuel" && !s.tempC && s.speed >= 4) || s.program === "petrir") && !!st.hot)
+        || (s.program === "turbo" && !!st.hot && st.tempKnown === false);
+      const bowlIs = st.tempKnown !== false ? "Le bol est encore à " + st.tempC + " °C. " : "Le bol est présumé chaud : cette base ne mesure pas sa température. ";
       const rows = [];
       if (s.program === "turbo") {
         rows.push(h("div", { class: "mrow" }, h("span", null, T("Impulsions")), h("div", { class: "stepper" },
           h("button", { "aria-label": T("Moins"), onclick: () => { cur.pulses--; draw(); } }, "−"), h("b", { class: "num" }, s.pulses), h("button", { "aria-label": T("Plus"), onclick: () => { cur.pulses++; draw(); } }, "+"))));
-        if ((st.tempC || 0) >= 60) rows.push(h("p", { class: "note" }, T("Turbo impossible : le bol est à {0} °C (60 °C maximum).", st.tempC)));
+        // Mesuré chaud : impossible, point. Présumé chaud : la case à cocher ci-dessous en fait l'affaire.
+        if (st.hot && st.tempKnown !== false) rows.push(h("p", { class: "note" },
+          T("Turbo impossible : le bol est à {0} °C (60 °C maximum).", st.tempC)));
       } else if (s.program !== "manuel") {
         rows.push(h("div", { class: "mrow" }, h("span", null, T("Durée")), h("div", { class: "stepper" },
           h("button", { "aria-label": T("Moins"), onclick: () => { cur.seconds = stepSec(cur.seconds, -1); draw(); } }, "−"), h("b", { class: "num" }, durTxt(s.seconds)), h("button", { "aria-label": T("Plus"), onclick: () => { cur.seconds = stepSec(cur.seconds, 1); draw(); } }, "+"))));
@@ -2270,7 +2281,9 @@
       } else if (s.program !== "turbo") {
         rows.push(h("div", { class: "chips" }, [10, 30, 60, 180, 300, 600, 1200].map((v) => h("button", { class: "chip", "aria-pressed": String(s.seconds === v), onclick: () => { cur.seconds = v; draw(); } }, durTxt(v)))));
       }
-      if (hotBlend) rows.push(h("label", { class: "toggle", for: "mhot" }, hot, h("span", null, h("b", null, T("J'autorise le mixage chaud. ")), h("span", { class: "muted" }, T("Le bol est encore à {0} °C. Bouchon du couvercle en place.", st.tempC)))));
+      if (hotBlend) rows.push(h("label", { class: "toggle", for: "mhot" }, hot, h("span", null,
+        h("b", null, s.program === "turbo" ? T("J'autorise le Turbo sur un bol peut-être chaud. ") : T("J'autorise le mixage chaud. ")),
+        h("span", { class: "muted" }, bowlIs + T("Bouchon du couvercle en place.")))));
       fillEl(body,
         h("div", { class: "ill mid", html: Guide.sceneSvg(kindOf(s), infoOf(s)) }),
         s.program === "manuel" ? null : h("p", { class: "plain-big" }, s.program === "turbo" ? T(s.pulses > 1 ? "Le robot donne {0} coups de Turbo (lame à fond, une seconde chacun)." : "Le robot donne {0} coup de Turbo (lame à fond, une seconde chacun).", s.pulses) : Guide.describe(s)),
@@ -2278,7 +2291,7 @@
         notes.length ? h("p", { class: "note" }, notes.join(" ")) : null);
       Guide.observe(body);
       start.onclick = async () => {
-        if (hotBlend && !hot.checked) { err.textContent = T("Coche l'autorisation de mixage chaud."); err.hidden = false; return; }
+        if (hotBlend && !hot.checked) { err.textContent = s.program === "turbo" ? T("Coche l'autorisation du Turbo sur un bol peut-être chaud.") : T("Coche l'autorisation de mixage chaud."); err.hidden = false; return; }
         start.disabled = true;
         try { const done = S.robot && S.robot.run && S.robot.run.phase === "done" && batchCurrent() === S.robot.run.recipeId;
           await api.post("/api/manual", Object.assign({}, cur, { label, hotBlendOk: hotBlend && hot.checked })); if (done) batchNext(); S.cookKey = null; location.hash = "#cuisson"; }

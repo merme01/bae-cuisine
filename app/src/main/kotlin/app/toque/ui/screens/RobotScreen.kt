@@ -235,6 +235,9 @@ class RobotScreen(a: MainActivity) : Screen(a) {
             // Seulement sur une base qui pèse brut : ailleurs la carte est déjà tarée, il n'y a rien
             // à peser et le bouton n'aurait aucun sens.
             if (a.codec.scaleIsGross) items += Pair(tr("Peser le bol vide")) { weighEmptyBowl() }
+            // Proposé seulement quand il a un sens : base sans mesure exploitable, et présomption armée.
+            if (!a.codec.temperatureReliable && a.snapshot.contentMayBeHot)
+                items += Pair(tr("Le bol n'est pas chaud")) { declareNotHot() }
         }
         for ((rawLabel, m) in g.list) {
             val label = tr(rawLabel)
@@ -258,6 +261,26 @@ class RobotScreen(a: MainActivity) : Screen(a) {
         card.addView(Ui.text(c, tr("Le réglage s'ouvre prêt : tu peux tout changer avant de démarrer."), 15f, Ui.TEXT2), Ui.lp(t = 14))
         card.addView(Ui.button(c, tr("Fermer"), Ui.Style.GHOST, height = 50) { a.closeOverlay() }, Ui.lp(Ui.MATCH, Ui.WRAP, t = 10))
         a.showOverlay(card, 720)
+    }
+
+    /**
+     * **Déclare que le bol ne contient rien de chaud.** Sur ce robot la sonde répond 0 °C bol bouillant
+     * compris, et la balance éparpille de plusieurs centaines de grammes : ni l'une ni l'autre ne peut
+     * dire si le bol a été vidé (mesures du 28/12, cf. `MachineController.updateHeatPresumption`). La
+     * seule chose vraie dont on dispose est le regard de la personne dans le bol — alors on le lui
+     * demande, une fois, et cela tient jusqu'à la chauffe suivante.
+     *
+     * Le texte demande de **vider le contenu chaud**, jamais de « soulever le bol » : soulever un bol plein
+     * et le reposer ne refroidit rien.
+     */
+    private fun declareNotHot() {
+        a.confirm(
+            tr("Le bol n'est pas chaud"),
+            tr("Ce robot ne sait pas mesurer si le bol a refroidi : il te le demande. Regarde dans le bol — s'il contient encore quelque chose de chaud, vide-le d'abord. Cela vaut jusqu'à la prochaine chauffe."),
+            tr("Le bol n'est pas chaud"), icon = Icon.Kind.SPARKLES,
+        ) {
+            a.machine.declareNotHot { v -> if (!v.ok) a.refusal(v) else a.closeOverlay() }
+        }
     }
 
     /**

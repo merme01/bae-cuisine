@@ -213,6 +213,16 @@ class SmartBench(config: ControllerConfig = ControllerConfig()) {
         return this
     }
 
+    /**
+     * La déclaration explicite de la personne : « le bol ne contient rien de chaud ». Le seul geste qui
+     * lève désormais la présomption, la balance et la sonde n'en sachant rien (cf. `declareContentsNotHot`).
+     */
+    fun declareNotHot(): SmartBench {
+        val v = c.declareContentsNotHot()
+        assertTrue(v.message, v.ok)
+        return this
+    }
+
     /** La trame émise n'entraîne ni moteur ni chauffe. */
     val stopped: Boolean get() = last[10].toInt() == 0 && last[16].toInt() == 0 && last[19].toInt() == 0
 }
@@ -1500,7 +1510,7 @@ class ControllerTest {
         assertTrue(b.c.snapshot().hot)
         val v = b.c.turboPress()
         assertFalse(v.ok)
-        assertTrue(v.message, v.has("turbo_hot"))
+        assertTrue(v.message, v.has(SafetyPolicy.HOT_BLEND))
         b.step(100)
         assertTrue("aucune trame Turbo n'est partie", b.stopped)
     }
@@ -1515,126 +1525,7 @@ class ControllerTest {
         assertTrue("armée dès le départ, sans aucune chauffe observée", b.c.contentMayBeHot)
         val refused = b.c.turboPress()
         assertFalse(refused.ok)
-        assertTrue(refused.message, refused.has("turbo_hot"))
-    }
-
-    /** Contre-épreuve : après un retrait de bol constaté, le Turbo redevient permis. */
-    @Test fun smartTurboIsAllowedAfterAnObservedBowlRemoval() {
-        val b = SmartBench()
-        b.liftTheBowl()
-        b.step(3_000)
-        assertFalse(b.c.contentMayBeHot)
-        val v = b.c.turboPress()
-        assertTrue(v.message, v.ok)
-        b.step(100)
-        assertEquals("trame Turbo", Smart.TURBO_SIZE, b.last.size)
-        assertEquals("", b.c.snapshot().faultCode)
-    }
-
-    /**
-     * **Bol soulevé puis reposé plein : la présomption revient.** La règle conclut du retrait que le
-     * contenu chaud est parti avec le bol ; soulever le bol plein et le reposer ne refroidit rien, et
-     * c'était un contournement en un seul geste du seul garde-fou du contenu chaud (la documentation
-     * conseillait même ce geste). La balance le dit : même brut au retour → rien n'a été vidé.
-     */
-    @Test fun smartLiftingAFullBowlAndPuttingItBackRearmsThePresumption() {
-        val b = SmartBench()
-        b.grossWeightG = 2_465          // bol + contenu
-        b.step(3_000)
-        assertTrue(b.c.contentMayBeHot)
-        b.liftAndPutBackFull()
-        b.step(2_000)
-        assertTrue("reposé au même poids : rien n'a été vidé", b.c.contentMayBeHot)
-        val v = b.c.turboPress()
-        assertFalse(v.ok)
-        assertTrue(v.message, v.has("turbo_hot"))
-        b.step(100)
-        assertTrue("aucune trame Turbo n'est partie", b.stopped)
-    }
-
-    /**
-     * **Le trou du 28/12 : une trame sans mesure pile au retour du bol.** La base du Smart intercale des
-     * trames dont le champ poids ne porte rien (cf. `weightRing`) ; si l'une tombe sur la trame où le bol
-     * revient, la comparaison instantanée échouait et la présomption n'était **pas** réarmée — une fausse
-     * négation, du mauvais côté : le Turbo était accordé sur un bol jamais vidé. Le verdict est désormais
-     * rendu sur la médiane, trois trames plus tard.
-     */
-    @Test fun smartAWeightlessFrameAtTheBowlReturnStillRearmsThePresumption() {
-        val b = SmartBench()
-        b.grossWeightG = 2_465
-        b.step(3_000)
-        assertTrue(b.c.contentMayBeHot)
-        b.alter = { it[12] = 0x40.toByte() }
-        b.step(1_500)
-        assertFalse("retrait constaté : la présomption tombe", b.c.contentMayBeHot)
-        // La trame du retour, et elle seule, n'annonce aucun poids : le zéro parasite relevé le 27/12.
-        b.alter = { for (k in 0 until 4) it[30 + k] = 0 }
-        b.step(100)
-        b.alter = {}
-        b.step(2_000)
-        assertTrue("le bol est revenu plein : la présomption doit être remise", b.c.contentMayBeHot)
-        val v = b.c.turboPress()
-        assertFalse(v.ok)
-        assertTrue(v.message, v.has("turbo_hot"))
-        b.step(100)
-        assertTrue("aucune trame Turbo n'est partie", b.stopped)
-    }
-
-    /**
-     * **Le bol repart pendant la fenêtre de verdict.** Retrait, retour, retrait de nouveau : le verdict en
-     * attente est abandonné et c'est la seconde absence qui tranche, comme si la première n'avait pas eu
-     * lieu. Reposé vide, la levée tient.
-     */
-    @Test fun smartABowlLeavingAgainDuringTheVerdictWindowRestartsTheRule() {
-        val b = SmartBench()
-        b.grossWeightG = 2_465
-        b.step(3_000)
-        b.alter = { it[12] = 0x40.toByte() }
-        b.step(1_500)
-        b.alter = {}
-        b.step(100)                       // le bol revient : verdict en attente, présomption remise
-        assertTrue("réarmée d'emblée, avant toute preuve", b.c.contentMayBeHot)
-        b.alter = { it[12] = 0x40.toByte() }
-        b.step(1_500)                     // il repart, assez longtemps pour être constaté
-        b.alter = {}
-        b.grossWeightG = 2_150            // et revient vidé
-        b.step(2_000)
-        assertFalse("vidé au second retrait : la levée tient", b.c.contentMayBeHot)
-        assertTrue(b.c.turboPress().message, b.c.turboPress().ok)
-    }
-
-    /** La fenêtre de verdict ne survit pas à une coupure de liaison : la reconnexion ne sait plus rien. */
-    @Test fun smartALinkBounceDuringTheVerdictWindowRearmsThePresumption() {
-        val b = SmartBench()
-        b.grossWeightG = 2_465
-        b.step(3_000)
-        b.alter = { it[12] = 0x40.toByte() }
-        b.step(1_500)
-        b.alter = {}
-        b.grossWeightG = 2_150            // il revient vidé : le verdict lèverait la présomption
-        b.step(100)
-        b.c.onTransportDown("câble")
-        b.c.onTransportUp("ttyMT1")
-        b.step(3_000)
-        assertTrue("après une reconnexion, plus rien n'est connu", b.c.contentMayBeHot)
-        val v = b.c.turboPress()
-        assertFalse(v.ok)
-        assertTrue(v.message, v.has("turbo_hot"))
-    }
-
-    /** Contre-épreuve du même geste : le bol vidé revient plus léger, et la présomption reste levée. */
-    @Test fun smartEmptyingTheBowlStillClearsThePresumption() {
-        val b = SmartBench()
-        b.grossWeightG = 2_465
-        b.step(3_000)
-        assertTrue(b.c.contentMayBeHot)
-        b.alter = { it[12] = 0x40.toByte() }
-        b.step(1_500)
-        b.alter = {}
-        b.grossWeightG = 2_150          // le contenu est parti, le bol revient seul
-        b.step(2_000)
-        assertFalse("vidé : la levée tient", b.c.contentMayBeHot)
-        assertTrue(b.c.turboPress().message, b.c.turboPress().ok)
+        assertTrue(refused.message, refused.has(SafetyPolicy.HOT_BLEND))
     }
 
     /**
@@ -1658,19 +1549,13 @@ class ControllerTest {
     }
 
     /**
-     * **Coupure de liaison : on ne sait plus rien.** Bol chaud retiré (présomption levée), la liaison
-     * série saute et revient, le bol est reposé plein : le bloc de réarmement est sauté, l'absence
-     * ayant été oubliée avec le reste. La reconnexion rearme donc la présomption comme la construction.
+     * **Coupure de liaison : on ne sait plus rien, la déclaration comprise.** La base a pu être rallumée et
+     * personne n'a regardé dans le bol depuis : une déclaration d'avant la coupure ne survit pas.
      */
-    @Test fun smartALinkBounceRearmsThePresumption() {
+    @Test fun smartALinkBounceUndoesTheDeclaration() {
         val b = SmartBench()
-        b.grossWeightG = 2_465
         b.step(3_000)
-        b.alter = { it[12] = 0x40.toByte() }
-        b.step(1_500)
-        b.alter = {}
-        b.grossWeightG = 2_150          // le contenu chaud est parti avec le bol
-        b.step(2_000)
+        b.declareNotHot()
         assertFalse("levée avant la coupure", b.c.contentMayBeHot)
         b.c.onTransportDown("câble")
         b.c.onTransportUp("ttyMT1")
@@ -1678,19 +1563,7 @@ class ControllerTest {
         b.step(3_000)
         val v = b.c.turboPress()
         assertFalse(v.ok)
-        assertTrue(v.message, v.has("turbo_hot"))
-    }
-
-    /** Une seule trame « bol absent » ne lève pas la présomption : un bit d'état abîmé ne suffit pas. */
-    @Test fun smartASingleAbsentFrameDoesNotClearThePresumption() {
-        val b = SmartBench()
-        b.step(1_000)
-        b.alter = { it[12] = 0x40.toByte() }
-        b.step(100)              // une seule trame bol absent
-        b.alter = {}
-        b.step(2_000)            // bol de nouveau présent, bien au-delà de bowlAbsentClearMs
-        assertTrue("une trame isolée ne lève rien", b.c.contentMayBeHot)
-        assertFalse(b.c.turboPress().ok)
+        assertTrue(v.message, v.has(SafetyPolicy.HOT_BLEND))
     }
 
     /** Mixage rapide après une chauffe : confirmation exigée, toujours avec 0 °C annoncé. */
@@ -1704,32 +1577,119 @@ class ControllerTest {
         assertTrue(ok.message, ok.ok)
     }
 
-    /** Contre-épreuve : après un retrait de bol constaté, le mixage rapide repart sans confirmation. */
-    @Test fun smartColdBlendNeedsNoConfirmationAfterABowlRemoval() {
+    /** Contre-épreuve : une fois le bol déclaré non chaud, le mixage rapide repart sans confirmation. */
+    @Test fun smartColdBlendNeedsNoConfirmationAfterADeclaration() {
         val b = SmartBench()
         val before = b.c.startJob(Programs.manual(7, 0, Direction.CLOCKWISE, 30_000))
-        assertFalse("bol jamais retiré : confirmation exigée", before.ok)
+        assertFalse("rien de déclaré : confirmation exigée", before.ok)
         assertTrue(before.message, before.has(SafetyPolicy.HOT_BLEND))
-        b.liftTheBowl()
+        b.declareNotHot()
         b.step(600)
         val v = b.c.startJob(Programs.manual(7, 0, Direction.CLOCKWISE, 30_000))
         assertTrue(v.message, v.ok)
     }
 
+    // ------------------------------------------------ la présomption ne se lève que sur déclaration
+
     /**
-     * Rien ne désarme la présomption sinon le retrait du bol : la base ne mesure aucun refroidissement,
-     * et aucun délai n'est inventé.
+     * **Le retrait du bol ne lève plus rien.** Mesuré sur le robot du propriétaire le 28/12 : bol posé,
+     * couvercle fermé, moteur arrêté, personne n'y touchant, le brut de la base éparpille sur 345 g d'une
+     * trame à l'autre (470 → 815 g), avec des sorties à 6 890 g et −2 170 g, et dérive de plusieurs
+     * centaines de grammes pendant qu'un bol chaud est retiré. La médiane n'y change rien : à la fenêtre
+     * de verdict mesurée elle valait 1 060 g pour un bol qui en pesait 600. Comparer un retour de bol au
+     * brut d'avant le retrait à `TARE_SAME_G` (15 g) près ne pouvait donc jamais réussir : la présomption
+     * tombait à **tout** retour, vidé ou non. La balance ne sait pas si le bol a été vidé ; on cesse de
+     * faire semblant.
      */
-    @Test fun smartHeatPresumptionIsClearedOnlyByLiftingTheBowl() {
-        val b = smartAfterHeating()
-        b.step(30_000)
-        assertTrue("le temps ne refroidit rien de mesurable", b.c.contentMayBeHot)
-        assertFalse(b.c.turboPress().ok)
+    @Test fun smartARemovalAloneNoLongerClearsThePresumption() {
+        val b = SmartBench()
+        b.grossWeightG = 2_465
+        b.step(3_000)
+        assertTrue(b.c.contentMayBeHot)
         b.liftTheBowl()
+        b.step(3_000)
+        assertTrue("la balance ne prouve pas qu'on a vidé le bol", b.c.contentMayBeHot)
+        val v = b.c.turboPress()
+        assertFalse(v.ok)
+        assertTrue(v.message, v.has(SafetyPolicy.HOT_BLEND))
+    }
+
+    /** Le seul geste qui lève la présomption : la personne le dit. */
+    @Test fun smartAnExplicitDeclarationClearsThePresumption() {
+        val b = smartAfterHeating()
+        assertTrue(b.c.contentMayBeHot)
+        b.declareNotHot()
         assertFalse(b.c.contentMayBeHot)
         assertFalse(b.c.snapshot().hot)
         val v = b.c.turboPress()
         assertTrue(v.message, v.ok)
+    }
+
+    /** La déclaration vaut pour l'état présent, pas pour l'avenir : la chauffe suivante réarme. */
+    @Test fun smartTheNextHeatArmsThePresumptionAgainAfterADeclaration() {
+        val b = SmartBench()
+        b.step(600)
+        b.declareNotHot()
+        assertFalse(b.c.contentMayBeHot)
+        val v = b.c.startJob(Programs.manual(1, 13, Direction.CLOCKWISE, 60_000))
+        assertTrue(v.message, v.ok)
+        b.step(5_000)
+        assertEquals(JobState.RUNNING.name, b.c.snapshot().jobState)
+        assertTrue("une chauffe commandée réarme la présomption", b.c.contentMayBeHot)
+    }
+
+    /** Se déclarer froid pendant qu'on chauffe n'a aucun sens : c'est refusé, et rien ne change. */
+    @Test fun smartADeclarationIsRefusedWhileHeatIsCommanded() {
+        val b = SmartBench()
+        b.step(600)
+        val started = b.c.startJob(Programs.manual(1, 13, Direction.CLOCKWISE, 60_000))
+        assertTrue(started.message, started.ok)
+        b.step(5_000)
+        assertEquals(JobState.RUNNING.name, b.c.snapshot().jobState)
+        val v = b.c.declareContentsNotHot()
+        assertFalse(v.ok)
+        assertTrue(v.message, v.has("declare_heating"))
+        assertTrue("la présomption tient", b.c.contentMayBeHot)
+    }
+
+    /** Sur le Connect la sonde répond : il n'y a rien à déclarer, et la déclaration est refusée. */
+    @Test fun theConnectRefusesTheDeclarationBecauseItHasAProbe() {
+        val b = Bench().ready()
+        val v = b.c.declareContentsNotHot()
+        assertFalse(v.ok)
+        assertTrue(v.message, v.has("declare_measured"))
+    }
+
+    /**
+     * **Turbo confirmable quand le chaud n'est que présumé.** Le refus sec était incohérent — la vitesse 7
+     * confirmée passait, le Turbo non — et il rendait *impossible* une recette contenant une étape Turbo
+     * sur un Smart, aucune étape ne pouvant confirmer. Un accord explicite, et une seule fois.
+     */
+    @Test fun smartTurboIsConfirmableWhenTheHeatIsOnlyPresumed() {
+        val b = smartAfterHeating()
+        val refused = b.c.turboPress()
+        assertFalse(refused.ok)
+        assertTrue(refused.message, refused.has(SafetyPolicy.HOT_BLEND))
+        b.step(100)
+        assertTrue("sans accord, aucune trame Turbo ne part", b.stopped)
+        val ok = b.c.turboPress(confirmedHot = true)
+        assertTrue(ok.message, ok.ok)
+        b.step(100)
+        assertEquals("trame Turbo", Smart.TURBO_SIZE, b.last.size)
+    }
+
+    /**
+     * **Et une température mesurée chaude interdit toujours le Turbo, sans confirmation possible.** Là il
+     * y a une mesure, pas une présomption : rien à arbitrer par un appui.
+     */
+    @Test fun aMeasuredHotBowlRefusesTurboWithNoWayToConfirm() {
+        val b = Bench().ready().loaded()
+        b.board.forcedTempC = 80
+        b.step(500)
+        val v = b.c.turboPress(confirmedHot = true)
+        assertFalse(v.ok)
+        assertTrue(v.message, v.has("turbo_hot"))
+        assertFalse("ce n'est pas une confirmation qui l'ouvre", v.has(SafetyPolicy.HOT_BLEND))
     }
 
     /** Connect : la présomption ne s'arme jamais, la mesure fait foi de bout en bout (aucune régression). */
@@ -1755,7 +1715,7 @@ class ControllerTest {
      */
     @Test fun smartKneadNeverRampsThroughRefusedSpeeds() {
         val b = SmartBench(ControllerConfig(rampStepMs = 250))
-        b.liftTheBowl()
+        b.declareNotHot()
         b.step(600)
         assertTrue(b.c.startJob(Programs.knead(45_000)).ok)
         b.step(50_000)
@@ -1932,7 +1892,7 @@ class ControllerTest {
     /** Sans régime mesuré, l'arrêt doit être établi (stopSettleMs) avant tout Turbo. */
     @Test fun smartWaitsForTheStopToSettleBeforeTurbo() {
         // Bol retiré au préalable : ce qui doit refuser ici est le délai d'arrêt, pas la chaleur présumée.
-        val b = SmartBench().liftTheBowl().running()
+        val b = SmartBench().declareNotHot().running()
         b.c.stop()
         b.step(200)
         val tooEarly = b.c.turboPress()

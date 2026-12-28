@@ -143,8 +143,21 @@ class WebService(
         val m = when (val x = manualSetting(b)) { is String -> return err(400, x); else -> x as StepMachine }
         val s = snapshot()
         if (s.lidOpen) return err(409, tr("Ferme le couvercle avant de démarrer."))
-        if (m.program == StepProgram.TURBO && s.actualTempC >= 60) return err(409, tr("Turbo refusé : le contenu est encore à %d °C (60 °C maximum).", s.actualTempC))
-        val hot = ((m.program == StepProgram.MANUAL && m.tempC == 0 && m.speed >= 4) || m.program == StepProgram.KNEAD) && s.actualTempC >= 60
+        // `Snapshot.hot`, le verdict du contrôleur, et non `actualTempC >= 60` : sur une base qui annonce
+        // 0 °C hors chauffe la comparaison est toujours fausse, de sorte que cette route laissait passer un
+        // Turbo sur un bol bouillant et, surtout, ne marquait jamais le plan « mixage chaud » — le robot
+        // refusait alors sans que le téléphone ait proposé la case à cocher qui permet de confirmer.
+        // Le message ne cite une température que si c'en est une (`Snapshot.tempReadable`).
+        // **Mesure chaude : refus sec.** Il y a un chiffre, rien à confirmer.
+        if (m.program == StepProgram.TURBO && s.hot && s.tempReadable) return err(409,
+            tr("Turbo refusé : le contenu est encore à %d °C (60 °C maximum).", s.actualTempC))
+        // **Chaud seulement présumé : le Turbo se confirme**, comme le mixage rapide. Le refus sec d'avant
+        // conseillait de « retirer le bol un instant » — un contresens (le retrait ne refroidit rien et ne
+        // prouve rien) et, depuis le 28/12, une opération qui ne lève plus rien du tout : la présomption ne
+        // tombe que sur déclaration **sur le robot**, où l'on voit dans le bol. D'ici on n'y voit pas ; ce
+        // qu'on peut donner, c'est un accord pour cette action-ci.
+        val hot = ((m.program == StepProgram.MANUAL && m.tempC == 0 && m.speed >= 4) ||
+            m.program == StepProgram.KNEAD || m.program == StepProgram.TURBO) && s.hot
         val label = str(b["label"]).take(60)
         val text = label.ifEmpty { tr("Réglage manuel") }
         if (!RecipeCleaner.safe(Recipe(id = "manuel", title = "manuel", steps = listOf(Step(text, m))))) return err(400, tr("Réglage hors des limites de sécurité du robot."))

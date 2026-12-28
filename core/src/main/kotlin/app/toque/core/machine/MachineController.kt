@@ -85,12 +85,6 @@ class ControllerConfig(
     val hotRampStepMs: Long = 250,
     /** Montée progressive à chaud (désactivable dans les réglages). */
     val hotRamp: Boolean = true,
-    /**
-     * Absence du bol à constater avant de lever la présomption « contenu chaud » (bases sans mesure
-     * de température exploitable). À la cadence documentée de [MachineController.tick], ~100 ms, cela
-     * représente une dizaine de trames d'affilée : une trame isolée n'y suffit pas.
-     */
-    val bowlAbsentClearMs: Long = 1_000,
     /** Exiger le capteur du bol (bit NTC) avant tout démarrage. */
     val requireBowl: Boolean = false,
     /** Sonde du bol déjà vue en vie (mémorisé). */
@@ -257,29 +251,11 @@ class MachineController(
      *
      * **Armé d'emblée** sur une base dont la mesure ne dit rien : au démarrage de Bae, le bol a pu être
      * chauffé par l'appli d'origine, ou par Bae avant un plantage. Une température inconnue ne vaut jamais
-     * « froid » (contrainte globale n° 2) : il faut avoir *constaté* le retrait du bol pour la lever.
+     * « froid » (contrainte globale n° 2) : seule une déclaration de la personne la lève
+     * ([declareContentsNotHot]).
      */
     var contentMayBeHot = !codec.temperatureReliable
         private set
-    /** Début de l'absence du bol en cours, pour ne pas lever la présomption sur une trame isolée. */
-    private var bowlAbsentSince: Long? = null
-    /** Dernier poids brut lu bol posé : ce que le bol pesait avant qu'on le retire. */
-    private var lastGrossWithBowl: Int? = null
-    /** Le même, figé au début de l'absence en cours. */
-    private var grossBeforeRemoval: Int? = null
-    /**
-     * Poids brut qu'avait le bol quand son retrait a levé la présomption de contenu chaud ; `null`
-     * quand aucune levée n'est en attente de vérification. Cf. [updateHeatPresumption].
-     */
-    private var clearedAtGross: Int? = null
-    /**
-     * Nombre de trames « bol présent » qu'il reste à attendre avant de rendre le verdict sur un retour de
-     * bol ; 0 quand aucun verdict n'est en attente. Cf. [updateHeatPresumption].
-     *
-     * Deux, et pas trois : la trame du retour est déjà rangée dans [weightRing] quand le compte est posé,
-     * il en faut deux de plus pour que la médiane ne porte que des lectures « bol posé ».
-     */
-    private var returnVerdictFrames = 0
     private var tarePending = false
     /**
      * Lecture brute au moment de l'appui sur « Zéro », quand elle y était déjà établie ; `null` sinon.
@@ -592,93 +568,60 @@ class MachineController(
      * exploitable (contrainte globale n° 2).
      *
      * **Armée** par toute trace de chauffe : résistance active, consigne de chauffe, ou température
-     * mesurée déjà chaude (une mesure positive est vraie, c'est le zéro qui ne dit rien).
+     * mesurée déjà chaude (une mesure positive est vraie, c'est le zéro qui ne dit rien). Armée aussi
+     * d'emblée, et à chaque reprise de liaison : on ne sait alors rien.
      *
-     * **Désarmée** par le seul retrait du bol, qui emporte le contenu, et seulement quand il est resté
-     * absent pendant [ControllerConfig.bowlAbsentClearMs] : un seul bit d'état abîmé ne doit pas lever
-     * le seul garde-fou qui reste, que rien ne réarmerait avant la chauffe suivante.
+     * **Levée par la seule déclaration de la personne** ([declareContentsNotHot]). Ni par le temps, ni par
+     * le retrait du bol, ni par la balance.
      *
-     * Il n'existe sur cette base aucune preuve de refroidissement : hors chauffe elle renvoie 0 °C quoi
-     * qu'il y ait dans le bol, et en début de chauffe elle part elle aussi de 0 °C. Aucun délai n'est
-     * inventé pour autant : rien ne nous dit en combien de temps un bol redescend sous 60 °C. On préfère
-     * une présomption qui dure à une levée que rien n'appuie.
+     * **Pourquoi plus par le retrait.** La règle d'avant concluait du retrait du bol qu'il avait emporté
+     * son contenu, et se gardait du contournement en un geste — soulever le bol plein et le reposer — en
+     * comparant le brut du retour à celui d'avant le retrait, à `TARE_SAME_G` (15 g) près. Mesuré sur le
+     * robot du propriétaire le 28/12 : bol posé, couvercle fermé, moteur arrêté et personne n'y touchant,
+     * le brut de cette base éparpille sur **345 g** d'une trame à l'autre (470 → 815 g), sort à 6 890 g et
+     * à −2 170 g, et dérive de plusieurs centaines de grammes pendant qu'un bol chaud est hors du socle.
+     * Le filtre médian n'y suffit pas : à la fenêtre de verdict mesurée, la médiane valait 1 060 g pour un
+     * bol qui en pesait 600. Cette comparaison ne pouvait donc **jamais** réussir, et la présomption
+     * tombait à tout retour de bol, vidé ou non — le contournement, grand ouvert, derrière un garde-fou
+     * qui n'en était pas un. Élargir la tolérance ne sauve rien : il faudrait des centaines de grammes,
+     * sans borne connue du bruit, et la même constante protège la tare d'un contenu caché.
      *
-     * **Réarmée dès que le bol revient, puis levée de nouveau s'il revient plus léger.** La levée repose sur
-     * une prémisse — le retrait emporte le contenu — qui est fausse si le bol est simplement soulevé puis
-     * reposé, plein. Le geste est banal (et la documentation l'a longtemps conseillé), et il suffisait à
-     * obtenir le Turbo sur une soupe bouillante sans la moindre confirmation. La balance tranche sans
-     * qu'aucune constante soit inventée : on retient le **brut** lu juste avant le retrait, et si le bol
-     * reposé pèse la même chose à `TARE_SAME_G` près, rien n'a été vidé.
-     *
-     * Mais ce verdict ne peut pas être rendu sur la trame du retour : la base intercale des trames dont le
-     * champ poids ne porte **aucune** mesure (cf. [weightRing]), et l'une d'elles tombant pile là ferait
-     * rater le réarmement d'un bol jamais vidé. La médiane n'est pas non plus disponible à cet instant —
-     * l'anneau contient encore deux lectures « bol absent ». Alors on **réarme d'abord, sans condition**, on
-     * attend [returnVerdictFrames] trames présentes pour que la médiane ne porte que des lectures « bol
-     * posé », et c'est elle qui lève de nouveau la présomption si le bol est revenu nettement plus léger.
-     *
-     * Sens de l'erreur, et raison du choix : pendant l'attente la présomption est **levée au mauvais sens
-     * pour l'utilisateur et au bon sens pour la sécurité** — au pire une confirmation de trop sur un bol
-     * vidé, jamais une autorisation de trop sur un bol chaud. Différer le réarmement au lieu de le
-     * précéder ouvrirait l'inverse : une fenêtre où le Turbo passe sur une soupe bouillante.
-     *
-     * Un brut **déjà nul** avant le retrait ne prouve rien : un bol qui ne pesait rien revient forcément
-     * « au même poids », vidé ou non. Il n'ouvre donc aucune fenêtre. Un bol qui repart avant le verdict, ou
-     * une coupure de liaison, l'abandonne : la règle repart de l'absence en cours, ou de l'ignorance.
-     *
-     * Ce garde et celui de la tare lisent **le même bit** et tombent en panne dans des sens opposés :
-     * cf. la rubrique « Un seul bit, deux sens de sécurité opposés » de [Telemetry.bowlPresent].
+     * La conclusion est que **ni la sonde ni la balance ne savent** si le bol est chaud ou s'il a été vidé.
+     * Le seul capteur qui le sache est la personne devant le robot : on le lui demande, une fois, et sa
+     * réponse tient jusqu'à la chauffe suivante. Le prix est un appui ; le prix de l'inférence était une
+     * conclusion fausse présentée comme une mesure.
      */
     private fun updateHeatPresumption(t: Telemetry, now: Long) {
         if (codec.temperatureReliable) return
-        if (!t.bowlPresent) {
-            val since = bowlAbsentSince ?: now.also {
-                bowlAbsentSince = it
-                grossBeforeRemoval = lastGrossWithBowl
-                // Le bol repart : le verdict en attente n'a plus d'objet, c'est cette absence-ci qui
-                // tranchera. La présomption reste dans l'état où le retour l'a laissée, c'est-à-dire armée.
-                returnVerdictFrames = 0
-            }
-            if (now - since >= config.bowlAbsentClearMs && contentMayBeHot) {
-                contentMayBeHot = false
-                clearedAtGross = grossBeforeRemoval
-            }
-            return
-        }
-        if (bowlAbsentSince != null) {
-            // Le bol revient : on réarme sans rien attendre, et on ouvre la fenêtre du verdict.
-            // Un brut **déjà nul** avant le retrait ne prouve rien (même raison que dans [observeTare]) :
-            // un bol qui ne pesait rien revient forcément « au même poids », vidé ou non. Aucune fenêtre
-            // ne s'ouvre alors, et la levée du retrait tient.
-            val before = clearedAtGross
-            if (before != null && before > TARE_SAME_G) {
-                contentMayBeHot = true
-                returnVerdictFrames = 2
-            } else {
-                clearedAtGross = null
-            }
-            grossBeforeRemoval = null
-        } else if (returnVerdictFrames > 0 && --returnVerdictFrames == 0) {
-            // Verdict. La **médiane** ne porte plus que des lectures « bol posé » : une trame sans mesure
-            // tombée au retour ne pèse plus rien dans la décision. Sans médiane (moins de trois trames
-            // depuis une reprise de liaison), aucune lecture n'est croyable et la présomption reste armée.
-            val before = clearedAtGross
-            if (before != null && weightSampled && Math.abs(filteredWeightG - before) > TARE_SAME_G)
-                contentMayBeHot = false
-            clearedAtGross = null
-        }
-        bowlAbsentSince = null
-        // Le poids **établi**, pas la lecture instantanée : les jauges de contrainte et le bit du bol ne
-        // changent pas au même instant, et la trame prise au moment où le bol commence à se soulever peut
-        // lire bien en deçà du poids réel. Comparée telle quelle, elle ferait rater le réarmement — une
-        // fausse négation, c'est-à-dire le mauvais sens. [steadyWeight] est déjà tenu à jour pour la tare.
-        lastGrossWithBowl = steadyWeight
         if (t.heaterOn || t.targetTemperatureLevel > 0 || t.actualTemperature >= Limits.HOT_C) contentMayBeHot = true
     }
 
     /** Même présomption, armée dès la commande : la chauffe est demandée avant d'être constatée. */
     private fun armHeatIfUnreliable(wire: Setting) {
         if (!codec.temperatureReliable && wire.temperatureLevel > 0) contentMayBeHot = true
+    }
+
+    /**
+     * **Déclaration explicite : le bol ne contient rien de chaud.** Le seul geste qui lève la présomption
+     * de contenu chaud (cf. [updateHeatPresumption]), parce qu'il est le seul qui s'appuie sur quelque
+     * chose de vrai — quelqu'un a regardé dans le bol.
+     *
+     * Elle vaut pour l'état présent et pas pour l'avenir : la chauffe suivante réarme, et une reprise de
+     * liaison aussi. Elle n'est pas une case à cocher qu'on oublie.
+     *
+     * **Refusée pendant une chauffe commandée** : se déclarer froid pendant qu'on chauffe n'énonce rien,
+     * et la trame suivante réarmerait de toute façon. Mieux vaut un refus lisible qu'un geste sans effet.
+     *
+     * **Refusée sur une base dont la sonde répond** (le Connect) : là, la mesure dit le chaud *et* le
+     * froid, la présomption n'existe pas, et rien ne doit pouvoir écarter un chiffre par un appui.
+     */
+    fun declareContentsNotHot(): Verdict {
+        if (codec.temperatureReliable) return Verdict.refuse("declare_measured", tr(
+            "Ce robot mesure la température du bol : il n'y a rien à déclarer."))
+        if (lastWire.temperatureLevel > 0 || latest?.heaterOn == true) return Verdict.refuse("declare_heating", tr(
+            "La chauffe est en cours : arrêtez-la d'abord."))
+        contentMayBeHot = false
+        return Verdict.OK
     }
 
     /**
@@ -796,15 +739,9 @@ class MachineController(
         transportUp = true
         parser.reset()
         overheatSince = null
-        bowlAbsentSince = null
-        lastGrossWithBowl = null
-        grossBeforeRemoval = null
-        clearedAtGross = null
-        returnVerdictFrames = 0
         // Après une coupure de liaison on ne sait plus rien : même expression qu'à la construction de
-        // [contentMayBeHot]. Sans cela, un bol chaud retiré (présomption levée), une liaison qui saute
-        // et revient, puis le bol reposé plein : le réarmement est sauté (`bowlAbsentSince` a été
-        // remis à zéro) et le Turbo serait accordé sur un contenu bouillant.
+        // [contentMayBeHot]. Une déclaration d'avant la coupure ne survit donc pas — la base a pu être
+        // rallumée, et personne n'a regardé dans le bol depuis.
         contentMayBeHot = contentMayBeHot || !codec.temperatureReliable
     }
 
@@ -813,11 +750,6 @@ class MachineController(
         transportUp = false
         parser.reset()
         overheatSince = null
-        bowlAbsentSince = null
-        lastGrossWithBowl = null
-        grossBeforeRemoval = null
-        clearedAtGross = null
-        returnVerdictFrames = 0
         if (link != LinkState.OFFLINE) setLink(LinkState.OFFLINE)
         if (wasUp && (job?.active == true || turboStartedAt != null))
             raiseFault(FaultCode.TRANSPORT_FAILED, tr("Liaison interrompue : %s", reason))
@@ -1130,14 +1062,18 @@ class MachineController(
         return Verdict.OK
     }
 
-    fun turboPress(accessory: Accessory = Accessory.BLADE): Verdict {
+    /**
+     * @param confirmedHot accord explicite de la personne pour agir sur un bol **présumé** chaud. Il
+     *   n'ouvre rien quand la température est *mesurée* chaude : cf. la règle Turbo de [SafetyPolicy].
+     */
+    fun turboPress(accessory: Accessory = Accessory.BLADE, confirmedHot: Boolean = false): Verdict {
         val now = clock.nowMs()
         val j = job
         if (j != null && !j.ended) return Verdict.refuse("busy", tr("Arrêtez d'abord le programme en cours"))
         val v = ArrayList(baseChecks(now))
         val t = latest
         if (v.isEmpty() && t != null && !motorSettled(now)) v += Violation("moving", tr("Attendez l'arrêt complet du moteur"))
-        v += SafetyPolicy.checkSetting(Programs.turboSetting(), JobKind.TURBO, accessory, heat(), false, codec)
+        v += SafetyPolicy.checkSetting(Programs.turboSetting(), JobKind.TURBO, accessory, heat(), confirmedHot, codec)
         if (v.isNotEmpty()) return Verdict.refuse(v)
         turboStartedAt = now
         return Verdict.OK

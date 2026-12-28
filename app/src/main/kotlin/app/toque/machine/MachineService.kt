@@ -225,6 +225,7 @@ class MachineService : Service() {
             Ipc.TARE -> "balance remise à zéro"
             Ipc.CALIBRATE_SCALE -> "bol vide pesé (sans couvercle)"
             Ipc.CALIBRATE_SCALE_COVERED -> "bol vide pesé (couvercle posé)"
+            Ipc.DECLARE_NOT_HOT -> "contenu déclaré non chaud"
             Ipc.ACK_FAULT -> "alerte acquittée"
             Ipc.RECONFIGURE -> "changement de mode de liaison"
             Ipc.SUSPEND_PORT -> "port série libéré (appli Lidl)"
@@ -298,6 +299,7 @@ class MachineService : Service() {
                 if (v.ok) prefs.emptyBowlCoveredG = c.emptyBowlCoveredReferenceG ?: NO_EMPTY_BOWL_REF
                 reply(to, id, v)
             }
+            Ipc.DECLARE_NOT_HOT -> l.post { c -> reply(to, id, c.declareContentsNotHot()) }
             Ipc.ACK_FAULT -> l.post { c -> reply(to, id, c.acknowledgeFault()) }
             Ipc.RECONFIGURE -> Thread {
                 val busy = try { l.call { it.busy } } catch (_: Exception) { true }

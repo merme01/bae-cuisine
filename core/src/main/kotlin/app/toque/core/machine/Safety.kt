@@ -284,12 +284,22 @@ object SafetyPolicy {
                 if (setting.speed != 10) v += Violation("turbo_speed", tr("Turbo = vitesse 10"))
                 if (setting.heated) v += Violation("turbo_heat", tr("Turbo sans chauffe uniquement"))
                 if (setting.direction != Direction.CLOCKWISE) v += Violation("turbo_dir", tr("Turbo en sens normal uniquement"))
-                if (heat.hot) v += Violation("turbo_hot", heat.shownC?.let {
-                    tr("Turbo interdit : contenu à %d °C (≥ %d °C)", it, Limits.HOT_C)
-                // « Retirez le bol » seul serait un contresens dangereux : la règle conclut que le
-                // retrait a **emporté le contenu**. Soulever le bol plein et le reposer ne refroidit
-                // rien (et le contrôleur réarme alors la présomption, cf. MachineController).
-                } ?: tr("Turbo interdit : le bol a chauffé et cette base ne mesure pas le refroidissement. Videz le bol de son contenu chaud pour repartir d'un contenu froid : le soulever puis le reposer plein ne change rien."))
+                // **Mesure chaude : refus sec, rien à confirmer.** Il y a ici un chiffre, pas une
+                // présomption ; aucun appui ne le contredit.
+                val measuredHot = heat.shownC
+                if (measuredHot != null)
+                    v += Violation("turbo_hot", tr("Turbo interdit : contenu à %d °C (≥ %d °C)", measuredHot, Limits.HOT_C))
+                // **Chaud seulement présumé : confirmable, comme le mixage rapide l'est déjà.** Le refus
+                // sec d'avant était incohérent — un mixage confirmé à la vitesse 7 passait, le Turbo non,
+                // pour le même geste en plus bref — et sur une base qui ne mesure rien il était
+                // *permanent* : plus aucune recette contenant une étape Turbo ne pouvait aller au bout,
+                // rien dans une recette ne sachant confirmer. La présomption se lève désormais par une
+                // déclaration explicite (`MachineController.declareContentsNotHot`) ; ici, à défaut, un
+                // accord explicite suffit. [HOT_BLEND] et non un code à part : c'est le même accord —
+                // « j'agis sur un bol peut-être chaud » — et toutes les voies de confirmation le portent
+                // déjà, écran, page du téléphone et pause de recette comprises.
+                else if (heat.hot && !hotBlendConfirmed)
+                    v += Violation(HOT_BLEND, tr("Le bol a chauffé et cette base ne mesure pas le refroidissement : confirmez le Turbo."))
             }
         }
         if (setting.speed > accessory.maxSpeed)

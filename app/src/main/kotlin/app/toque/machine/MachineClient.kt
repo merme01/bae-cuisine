@@ -125,6 +125,11 @@ class MachineClient(private val context: Context) {
 
     /** La seconde, couvercle posé : c'est dans cette position que le robot chauffe. */
     fun calibrateScaleCovered(cb: (Verdict) -> Unit) = sendRaw(Ipc.CALIBRATE_SCALE_COVERED, null, cb)
+    /**
+     * Déclare que le bol ne contient rien de chaud. Ni la sonde ni la balance de cette base ne savent le
+     * dire : c'est la personne qui a regardé dans le bol, et elle seule, qui lève la présomption.
+     */
+    fun declareNotHot(cb: (Verdict) -> Unit) = sendRaw(Ipc.DECLARE_NOT_HOT, null, cb)
 
     fun acknowledge(cb: (Verdict) -> Unit) = sendRaw(Ipc.ACK_FAULT, null, cb)
     fun turboDown(accessory: Accessory, cb: (Verdict) -> Unit) =

@@ -19,6 +19,7 @@ import app.toque.core.recipes.StepMachine
 import app.toque.core.recipes.StepProgram
 import app.toque.core.recipes.Weigh
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -305,6 +306,75 @@ class CookRoutesTest {
         assertEquals("cooking", engine.phase)
         assertEquals(listOf("start MANUAL 10000"), ops)
         assertTrue(backend.journal.lines.any { it.msg.startsWith("mode manuel « Mixer » : manuel, 10 s, vitesse 5") })
+    }
+
+    /**
+     * **Le cul-de-sac du consentement, sur une base qui annonce 0 °C hors chauffe.** La route jugeait le
+     * mixage chaud sur `actualTempC >= 60`, toujours faux ici : le plan n'était pas marqué « mixage
+     * chaud », le téléphone ne proposait donc aucune case à cocher, et c'est le contrôleur qui refusait —
+     * un refus sans aucun moyen de confirmer à distance. Elle part maintenant de `Snapshot.hot`, le
+     * verdict du contrôleur, et le même « j'autorise » qu'ailleurs débloque la commande.
+     */
+    @Test fun aPresumedHotBowlCanStillBeConfirmedFromThePhone() {
+        val t = token()
+        // Smart au repos : 0 °C annoncé, mesure inexploitable, contenu présumé chaud
+        snap = snap.copy(actualTempC = 0, tempReliable = false, contentMayBeHot = true)
+        engine.tick(100, snap)
+        assertEquals("Autorise le mixage chaud pour lancer cette recette.",
+            json(post("/api/manual", "{\"program\":\"manuel\",\"seconds\":10,\"speed\":5}", t))["error"])
+        assertEquals(200, post("/api/manual", "{\"program\":\"manuel\",\"seconds\":10,\"speed\":5,\"hotBlendOk\":true}", t).status)
+        var now = 100L
+        repeat(60) { now += 100; engine.tick(now, snap) }
+        assertEquals("cooking", engine.phase)
+        assertEquals(listOf("start MANUAL 10000"), ops)
+    }
+
+    /**
+     * **Le Turbo sur chaud présumé se confirme, et le refus ne cite jamais un zéro comme une température.**
+     * « Le contenu est encore à 0 °C » affirmait le froid dans la phrase même qui refusait pour cause de
+     * chaleur. Et le refus *sec* a disparu avec la règle du 28/12 : sur une base qui ne mesure rien, il
+     * rendait impossible toute recette contenant une étape Turbo. Mesuré chaud, en revanche, il tient.
+     */
+    @Test fun turboOnPresumedHeatAsksForConsentAndNeverQuotesAnUnmeasuredZero() {
+        val t = token()
+        snap = snap.copy(actualTempC = 0, tempReliable = false, contentMayBeHot = true)
+        engine.tick(100, snap)
+        val msg = json(post("/api/manual", "{\"program\":\"turbo\",\"pulses\":2}", t))["error"].toString()
+        assertFalse(msg, msg.contains("0 °C"))
+        assertTrue("rien n'est parti sans accord : $ops", ops.isEmpty())
+        // Avec l'accord explicite, le Turbo part.
+        assertEquals(200, post("/api/manual", "{\"program\":\"turbo\",\"pulses\":2,\"hotBlendOk\":true}", t).status)
+        var now = 100L
+        repeat(200) { now += 100; engine.tick(now, snap) }
+        assertTrue("le Turbo confirmé part sur le fil : phase=${engine.phase} ops=$ops", ops.contains("turbo"))
+        // Sur une base qui mesure, le degré revient dans le message et aucun accord n'ouvre quoi que ce soit.
+        ops.clear()
+        snap = snap.copy(actualTempC = 75, tempReliable = true, contentMayBeHot = false)
+        engine.tick(now + 100, snap)
+        val hard = json(post("/api/manual", "{\"program\":\"turbo\",\"pulses\":2,\"hotBlendOk\":true}", t))["error"].toString()
+        assertTrue(hard, hard.startsWith("Turbo refusé"))
+        assertTrue(hard, hard.contains("75 °C"))
+        assertTrue("une mesure ne se confirme pas : $ops", ops.isEmpty())
+    }
+
+    /**
+     * Ce que la page a sur quoi brancher : le verdict du contrôleur (`hot`), le fait que le degré ne soit
+     * pas une mesure (`tempKnown`), et l'explication du « — » de la balance (`emptyBowlRefsMissing`).
+     * Sans ces champs la page ne pouvait que republier `tempC` — d'où « Bol 0° » sur un bol bouillant.
+     */
+    @Test fun theStateCarriesTheVerdictsThePhoneMustConsult() {
+        val cold = json(get("/api/state"))["machine"].obj()
+        assertEquals(false, cold["hot"])
+        assertEquals(true, cold["tempKnown"])
+        assertEquals(false, cold["emptyBowlRefsMissing"])
+        snap = snap.copy(actualTempC = 0, tempReliable = false, contentMayBeHot = true,
+            weightKnown = false, emptyBowlRefsMissing = true)
+        engine.tick(100, snap)
+        val m = json(get("/api/state"))["machine"].obj()
+        assertEquals(true, m["hot"])
+        assertEquals(false, m["tempKnown"])
+        assertEquals(false, m["weightKnown"])
+        assertEquals(true, m["emptyBowlRefsMissing"])
     }
 
     @Test fun safetyRefusalIsReportedInTheRun() {
