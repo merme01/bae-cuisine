@@ -32,7 +32,9 @@ object RootShell {
         return t
     }
 
-    private val drained = java.util.WeakHashMap<Thread, ByteArrayOutputStream>()
+    /** Partagée par tous les fils qui lancent une commande root (MAC-M8) : une `WeakHashMap` nue ne l'est pas. */
+    private val drained: MutableMap<Thread, ByteArrayOutputStream> =
+        java.util.Collections.synchronizedMap(java.util.WeakHashMap<Thread, ByteArrayOutputStream>())
 
     fun run(command: String, timeoutMs: Long = 10_000): Result {
         val p = try {

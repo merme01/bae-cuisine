@@ -8,6 +8,7 @@ import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 /**
  * Boucle de pilotage : un fil unique émet une trame toutes les 100 ms, reçoit les états,
@@ -51,9 +52,23 @@ class MachineLoop(
         exec.scheduleWithFixedDelay({ safeTick() }, 0, periodMs, TimeUnit.MILLISECONDS)
     }
 
-    /** Exécute [block] sur le fil machine et renvoie son résultat. */
-    fun <T> call(block: (MachineController) -> T): T =
-        exec.submit(Callable { block(controller) }).get(3, TimeUnit.SECONDS)
+    /**
+     * Exécute [block] sur le fil machine et renvoie son résultat, ou lève [TimeoutException] au bout de 3 s.
+     *
+     * **Un appel expiré est annulé** (MAC-M5) : l'appelant a déjà rendu un refus, la commande ne doit pas
+     * s'exécuter plus tard dans son dos — un démarrage refusé à l'écran qui part 4 s après, ou un port cédé
+     * à l'appli d'origine que rien ne reprend. Une commande déjà commencée va au bout : c'est à l'appelant
+     * d'en défaire l'effet s'il le faut (cf. [suspendPort]).
+     */
+    fun <T> call(block: (MachineController) -> T): T {
+        val f = exec.submit(Callable { block(controller) })
+        try {
+            return f.get(3, TimeUnit.SECONDS)
+        } catch (e: TimeoutException) {
+            f.cancel(false)
+            throw e
+        }
+    }
 
     fun post(block: (MachineController) -> Unit) {
         exec.execute { guarded("commande en échec") { block(controller) } }
@@ -195,7 +210,16 @@ class MachineLoop(
      * Libère le port série (pour laisser l'appli d'origine se synchroniser). Refusé si un
      * programme est en cours. Renvoie vrai si le port est libéré.
      */
-    fun suspendPort(): Boolean = call { c ->
+    fun suspendPort(): Boolean = try {
+        suspendNow()
+    } catch (_: TimeoutException) {
+        // Refus rendu faute de réponse : si la libération a tout de même commencé, elle est défaite à la
+        // suite, dans l'ordre du fil machine (MAC-M5). Sans cela Toque restait hors ligne pour toujours.
+        resumePort()
+        false
+    }
+
+    private fun suspendNow(): Boolean = call { c ->
         if (c.busy) return@call false
         suspended = true
         val t = transport
