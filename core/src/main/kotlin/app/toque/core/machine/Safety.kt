@@ -8,6 +8,17 @@ import app.toque.core.protocol.Direction
 import app.toque.core.protocol.Mcc
 import app.toque.core.protocol.Operation
 
+/**
+ * Règle unique « ce réglage chauffe », partagée par [Setting.heated], `StepMachine.heats` et les gardes du
+ * téléphone (`WebService.heats`) : un cran de température, **ou** un programme qui chauffe par lui-même
+ * (Vapeur, Rissoler), quel que soit le cran qu'on lui a donné. Deux copies de cette règle ont déjà divergé
+ * (un Rissoler à `tempC = 0` passait pour froid côté téléphone) : il n'y en a plus qu'une.
+ */
+object Heating {
+    fun heats(operation: Operation, temperatureLevel: Int): Boolean =
+        operation == Operation.STEAM || operation == Operation.TOAST || temperatureLevel > 0
+}
+
 /** Accessoire monté dans le bol : il limite la vitesse autorisée. */
 enum class Accessory(private val fr: String, val maxSpeed: Int) {
     BLADE(trKey("Lame"), 10),
@@ -38,7 +49,7 @@ data class Setting(
     val program: BoardProgram? = null,
     val smartTemperatureLevel: Int? = null,
 ) {
-    val heated: Boolean get() = temperatureLevel > 0
+    val heated: Boolean get() = Heating.heats(operation, temperatureLevel)
     /**
      * Degr\u00e9s correspondant au cran demand\u00e9, **dans la table du Connect**.
      *

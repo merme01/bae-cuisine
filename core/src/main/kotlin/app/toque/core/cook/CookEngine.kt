@@ -49,6 +49,12 @@ class CookEngine(
     private val wall: () -> Long = System::currentTimeMillis,
     /** Exiger le capteur du bol (réglage « bol obligatoire »), comme MachineController. */
     @Volatile var requireBowl: Boolean = false,
+    /**
+     * Base réellement pilotée, lue à chaque étape : c'est elle qui dit comment une consigne en degrés
+     * devient un réglage machine (`StepMachine.toJob`, `BoardOffer.withTemperature`) — sans elle les
+     * 40 °C du Smart retombaient à 37 °C.
+     */
+    private val codec: () -> app.toque.core.protocol.BoardCodec = { app.toque.core.protocol.ConnectCodec },
 ) {
     class Add(val label: String, val grams: Int, var startWeight: Int) {
         /** Poids de départ couvercle fermé, puis couvercle ouvert (le couvercle pèse aussi) ; null tant qu'il n'est pas stable. */
@@ -142,11 +148,10 @@ class CookEngine(
         if (i in r.consented) return true
         if (!r.launchConsent) return false
         val s = r.r.steps.getOrNull(i) ?: return false
-        if (s.hot || s.machine?.program == StepProgram.TURBO) return true
-        // Plan qui demande l'accord (`hotBlend`) sans dire pour quelle étape : un plan construit à la main,
-        // comme le réglage manuel du téléphone (une seule étape). L'accord ne peut alors viser que ses
-        // étapes machine ; les plans de l'analyse, eux, marquent toujours l'étape.
-        return r.r.hotBlend && r.r.steps.none { it.hot } && s.machine != null
+        // Plus de repli pour un plan qui demanderait l'accord sans marquer d'étape : tous les plans (analyse
+        // des recettes, réglage manuel du téléphone) marquent l'étape chaude, et un accord qui ne nomme aucun
+        // geste n'en couvre aucun.
+        return s.hot || s.machine?.program == StepProgram.TURBO
     }
 
     /** Dernier instantané reçu (sans faire avancer le temps). */
@@ -522,7 +527,7 @@ class CookEngine(
         if (m.program == StepProgram.TURBO) return turboTick(r, m)
         if (r.remaining < Limits.MIN_MS) { r.remaining = 0; return next(r) }   // reste < 1 s : étape finie
         val label = tr("%s · étape %d", r.r.title.take(60), i + 1)
-        val base = m.toJob(label, consentFor(r, i)) ?: return
+        val base = m.toJob(label, consentFor(r, i), codec()) ?: return
         // reprise : seulement le temps restant
         val spec = if (r.remaining == base.totalMs) base
         else base.copy(totalMs = r.remaining, phases = if (base.cyclic) base.phases else base.phases.map { it.copy(durationMs = r.remaining) })

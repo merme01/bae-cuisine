@@ -45,7 +45,7 @@ class WebCook(private val app: ToqueApp, publish: (String) -> Unit) {
         }
     }
 
-    val engine = CookEngine(driver, requireBowl = app.prefs.requireBowl)
+    val engine = CookEngine(driver, requireBowl = app.prefs.requireBowl, codec = { app.codec })
 
     private val recipes = object : RecipeStore {
         override fun get(id: String): Recipe? = if (id.isEmpty() || id.length > 200) null else app.recipes.get(id)

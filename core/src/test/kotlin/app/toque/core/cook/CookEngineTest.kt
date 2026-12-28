@@ -96,7 +96,7 @@ class SmartEngineBench {
         }
         override fun turboUp() = b.c.turboRelease()
     }
-    val e = CookEngine(driver, wall = { 42L })
+    val e = CookEngine(driver, wall = { 42L }, codec = { app.toque.core.protocol.SmartCodec() })
 
     init { b.step(600); tick() }
 
@@ -253,7 +253,42 @@ class CookEngineTest {
     }
 
     private fun single(m: StepMachine, title: String = "Mode manuel · test", hot: Boolean = false) =
-        CookPlan("manuel", title, listOf(CookStep("Réglage manuel", m, null, Stop.AUTO, false, 0)), hot, 0)
+        CookPlan("manuel", title, listOf(CookStep("Réglage manuel", m, null, Stop.AUTO, hot, 0)), hot, 0)
+
+    /**
+     * L'accord du lancement ne vaut que pour les gestes nommés : un plan qui demande l'accord (`hotBlend`)
+     * sans marquer l'étape de mixage ne la couvre plus (le repli d'avant la couvrait). Le réglage manuel du
+     * téléphone marque désormais son étape, comme l'analyse.
+     */
+    @Test fun aLaunchConsentDoesNotCoverAnUnmarkedStep() {
+        val x = EngineBench()
+        heat(x)
+        val p = CookPlan("manuel", "Mode manuel · test", listOf(CookStep("Réglage manuel", manual(5, 5), null, Stop.AUTO, false, 0)), true, 0)
+        assertNull(x.e.start(p, true))
+        assertTrue(x.until(6_000) { x.e.phase == "paused" })
+        assertEquals(CookEngine.HOT_MESSAGE, x.view()["message"])
+        assertTrue(x.specs.isEmpty())
+    }
+
+    /** Une seule règle « ce réglage chauffe » (core) : Vapeur et Rissoler chauffent même à `tempC = 0`. */
+    @Test fun oneSharedHeatingRule() {
+        assertTrue(StepMachine(StepProgram.STEAM, seconds = 60).heats)
+        assertTrue(StepMachine(StepProgram.TOAST, seconds = 60).heats)
+        assertTrue(manual(60, 1, 37).heats)
+        assertFalse(manual(60, 5).heats)
+        assertFalse(StepMachine(StepProgram.KNEAD, seconds = 60).heats)
+        assertFalse(StepMachine(StepProgram.TURBO, seconds = 2, pulses = 2).heats)
+        val toastAtZero = app.toque.core.machine.Setting(app.toque.core.protocol.Operation.TOAST, 0, 0, app.toque.core.protocol.Direction.COUNTER_CLOCKWISE)
+        assertTrue(toastAtZero.heated)
+    }
+
+    @Test fun aMarkedManualStepIsCoveredByTheLaunchConsent() {
+        val x = EngineBench()
+        heat(x)
+        assertNull(x.e.start(single(manual(5, 5), hot = true), true))
+        assertTrue(x.until(6_000) { x.specs.isNotEmpty() })
+        assertTrue(x.specs.last().hotBlendConfirmed)
+    }
 
     @Test fun lidOpenedWhileCookingPausesThenResumesWithTheRemainingTime() {
         val x = EngineBench()
@@ -606,6 +641,22 @@ class CookEngineTest {
         assertTrue(x.until(30_000) { x.view()["step"] == 1 && x.e.phase == CookEngine.PAUSED })
         assertEquals(CookEngine.HOT_MESSAGE, x.view()["message"])
         assertFalse("la seconde étape part sans accord : ${x.specs.last()}", x.specs.last().hotBlendConfirmed)
+    }
+
+    /**
+     * Les 40 °C du Smart : la consigne passe par `BoardOffer.withTemperature` (cran de l'application 37 °C +
+     * cran du fil 40 °C), comme sur l'écran Manuel, au lieu de retomber à 37 °C.
+     */
+    @Test fun fortyDegreesReachTheSmartBoardAsFortyDegrees() {
+        val x = SmartEngineBench()
+        val p = CookPlan("manuel", "Mode manuel · 40", listOf(CookStep("Tiédir.", manual(30, 1, 40), null, Stop.AUTO, false, 0)), false, 0)
+        assertNull(x.e.start(p, false))
+        assertTrue(x.until(15_000) { x.specs.isNotEmpty() })
+        val set = x.specs.first().phases.first().setting
+        assertEquals(40, app.toque.core.protocol.Smart.TEMPERATURE_LEVELS[set.smartTemperatureLevel!!])
+        assertEquals(app.toque.core.protocol.Mcc.levelForCelsius(37), set.temperatureLevel)
+        // Le Connect, lui, n'a pas de cran 40 : la règle d'avant (cran du dessous) reste la sienne.
+        assertNull(manual(30, 1, 40).toJob("t")!!.phases.first().setting.smartTemperatureLevel)
     }
 
     /** L'accord du lancement ne vaut que pour les étapes que l'analyse a marquées chaudes. */

@@ -6,7 +6,6 @@ import app.toque.core.i18n.tr
 import app.toque.core.recipes.Recipe
 import app.toque.core.recipes.SearchIndex
 import app.toque.core.recipes.StepMachine
-import app.toque.core.recipes.StepProgram
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
@@ -35,7 +34,7 @@ object Batch {
 
     class Plan(val items: List<Item>, val robotMin: Int, val washes: Int)
 
-    private fun heats(m: StepMachine?) = m != null && (m.tempC > 0 || m.program == StepProgram.TOAST || m.program == StepProgram.STEAM)
+    private fun heats(m: StepMachine?) = m?.heats == true
 
     fun profile(r: Recipe, theme: String, plat: String, stops: Int): Profile {
         val t = Norm.of(r.allIngredients.joinToString(" ") { it.name } + " " + r.title)

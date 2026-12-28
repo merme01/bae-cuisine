@@ -206,7 +206,9 @@ class WebService(
         if (!RecipeCleaner.safe(Recipe(id = "manuel", title = "manuel", steps = listOf(Step(text, m))))) return err(400, tr("Réglage hors des limites de sécurité du robot."))
         // Après `safe` : un réglage hors limites reste un 400, il n'a pas à devenir un 409 de poids.
         if (heats(m)) remoteHeatRefusal(s)?.let { return it }
-        val plan = CookPlan("manuel", tr("Mode manuel · %s", label.ifEmpty { tr("réglage libre") }), listOf(CookStep(text, m, null, Stop.AUTO, false, 0)), hot, 0)
+        // L'étape est marquée chaude (`CookStep.hot`) comme le fait l'analyse d'une recette : l'accord du
+        // lancement vise ce geste-là, nommé, et non « toute étape machine d'un plan qui demandait un accord ».
+        val plan = CookPlan("manuel", tr("Mode manuel · %s", label.ifEmpty { tr("réglage libre") }), listOf(CookStep(text, m, null, Stop.AUTO, hot, 0)), hot, 0)
         return engine.start(plan, truthy(b["hotBlendOk"]), "téléphone").also { if (it == null) lastPlan = plan }.toOutcome()
     }
 
