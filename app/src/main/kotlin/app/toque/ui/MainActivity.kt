@@ -22,6 +22,7 @@ import app.toque.ToqueApp
 import app.toque.core.cook.StepAnalysis
 import app.toque.core.i18n.I18n
 import app.toque.core.i18n.tr
+import app.toque.core.machine.Accessory
 import app.toque.core.machine.EventType
 import app.toque.core.machine.JobSpec
 import app.toque.core.machine.MachineEvent
@@ -602,6 +603,31 @@ class MainActivity : Activity() {
                 ) {
                     onHotConfirmed()
                     machine.start(spec.copy(hotBlendConfirmed = true)) { v2 -> refusal(v2); done(v2) }
+                }
+            } else {
+                refusal(v)
+                done(v)
+            }
+        }
+    }
+
+    /**
+     * Appui Turbo, avec la même porte de sortie que [startJob] : sur une base dont la température n'est pas
+     * exploitable, le Turbo n'est plus refusé sec mais **confirmable** (cf. `SafetyPolicy`), et sans cette
+     * offre le bouton n'aurait affiché qu'un refus sans issue. Une température *mesurée* chaude donne,
+     * elle, un `turbo_hot` que rien n'ouvre : le refus s'affiche alors tel quel.
+     */
+    fun turboPress(accessory: Accessory, done: (Verdict) -> Unit = {}) {
+        machine.turboDown(accessory) { v ->
+            if (!v.ok && v.has(SafetyPolicy.HOT_BLEND) && v.violations.size == 1) {
+                confirm(
+                    tr("Contenu peut-être chaud"),
+                    v.violations.first().message + "\n\n" +
+                        tr("Le Turbo lance la lame à fond : sur un contenu chaud il peut provoquer des projections. " +
+                            "Vérifiez que le couvercle est verrouillé et que le gobelet est en place."),
+                    tr("Turbo quand même"), icon = Icon.Kind.THERMO,
+                ) {
+                    machine.turboDown(accessory, true) { v2 -> refusal(v2); done(v2) }
                 }
             } else {
                 refusal(v)

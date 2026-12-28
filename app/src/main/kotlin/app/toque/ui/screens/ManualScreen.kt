@@ -82,7 +82,7 @@ class ManualScreen(a: MainActivity, preset: app.toque.core.recipes.StepMachine? 
         options.addView(accRow)
         options.addView(Ui.spacer(c, weight = 1f), LinearLayout.LayoutParams(0, 1, 1f))
         turbo = HoldButton(c, tr("Turbo"), onDown = {
-            a.machine.turboDown(accessory) { v -> if (!v.ok) a.refusal(v) }
+            a.turboPress(accessory)
         }, onUp = { a.machine.turboUp() })
         options.addView(turbo, Ui.lp(Ui.WRAP, Ui.u(64)))
         left.addView(options, Ui.lp(Ui.MATCH, Ui.WRAP, t = 20))

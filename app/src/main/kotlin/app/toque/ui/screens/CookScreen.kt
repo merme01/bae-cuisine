@@ -376,7 +376,7 @@ class CookScreen(a: MainActivity, private val recipe: Recipe, startStep: Int, pr
         panelState?.text = panelInfo
         if (m.program == StepProgram.TURBO) {
             val t = HoldButton(c, tr("Maintenir pour Turbo"), onDown = {
-                a.machine.turboDown(m.accessory) { v -> if (!v.ok) a.refusal(v) }
+                a.turboPress(m.accessory)
             }, onUp = { a.machine.turboUp() })
             turboBtn = t
             startBtn = t

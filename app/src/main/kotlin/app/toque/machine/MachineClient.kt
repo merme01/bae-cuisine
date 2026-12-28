@@ -132,8 +132,8 @@ class MachineClient(private val context: Context) {
     fun declareNotHot(cb: (Verdict) -> Unit) = sendRaw(Ipc.DECLARE_NOT_HOT, null, cb)
 
     fun acknowledge(cb: (Verdict) -> Unit) = sendRaw(Ipc.ACK_FAULT, null, cb)
-    fun turboDown(accessory: Accessory, cb: (Verdict) -> Unit) =
-        sendRaw(Ipc.TURBO_DOWN, Bundle().apply { putString("accessory", accessory.name) }, cb)
+    fun turboDown(accessory: Accessory, confirmedHot: Boolean = false, cb: (Verdict) -> Unit) =
+        sendRaw(Ipc.TURBO_DOWN, Bundle().apply { putString("accessory", accessory.name); putBoolean("hot", confirmedHot) }, cb)
     fun turboUp() = sendRaw(Ipc.TURBO_UP, null, null)
     fun reconfigure(cb: (Verdict) -> Unit) = sendRaw(Ipc.RECONFIGURE, null, cb)
     fun suspendPort(cb: (Verdict) -> Unit) = sendRaw(Ipc.SUSPEND_PORT, null, cb)

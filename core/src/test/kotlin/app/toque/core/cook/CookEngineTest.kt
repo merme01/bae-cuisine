@@ -30,6 +30,8 @@ class EngineBench(config: ControllerConfig = ControllerConfig()) {
     val specs = ArrayList<JobSpec>()
     val verdicts = ArrayList<Verdict>()
     var presses = 0
+    /** L'accord « bol peut-être chaud » reçu à chaque coup de Turbo : il doit traverser tout le chemin. */
+    val turboConsents = ArrayList<Boolean>()
     val driver = object : CookDriver {
         override fun start(spec: JobSpec, done: (Verdict) -> Unit) {
             specs += spec
@@ -38,8 +40,9 @@ class EngineBench(config: ControllerConfig = ControllerConfig()) {
             done(v)
         }
         override fun stop() { b.c.stop() }
-        override fun turboDown(accessory: Accessory, done: (Verdict) -> Unit) {
-            val v = b.c.turboPress(accessory)
+        override fun turboDown(accessory: Accessory, confirmedHot: Boolean, done: (Verdict) -> Unit) {
+            turboConsents += confirmedHot
+            val v = b.c.turboPress(accessory, confirmedHot)
             if (v.ok) presses++
             verdicts += v
             done(v)
@@ -337,7 +340,7 @@ class CookEngineTest {
         val e = CookEngine(object : CookDriver {
             override fun start(spec: JobSpec, done: (Verdict) -> Unit) { ops += "start"; done(Verdict.OK) }
             override fun stop() { ops += "stop" }
-            override fun turboDown(accessory: Accessory, done: (Verdict) -> Unit) { ops += "turbo"; done(Verdict.refuse("turbo_hot", "Turbo interdit : contenu à 80 °C (≥ 60 °C)")) }
+            override fun turboDown(accessory: Accessory, confirmedHot: Boolean, done: (Verdict) -> Unit) { ops += "turbo"; done(Verdict.refuse("turbo_hot", "Turbo interdit : contenu à 80 °C (≥ 60 °C)")) }
             override fun turboUp() { ops += "up" }
         })
         val cold = Snapshot(link = LinkState.READY, hasSample = true, bowlDetected = true, actualTempC = 30)
@@ -388,6 +391,55 @@ class CookEngineTest {
         assertTrue(x.until(10_000) { x.e.phase == "done" })
     }
 
+    /**
+     * **Une étape Turbo demande l'accord du Turbo, pas celui du « mixage chaud ».** Le Turbo sur contenu
+     * présumé chaud est devenu confirmable le 28/12 ; il passait alors par le message du mixage, qui
+     * nommait une autre action que celle qu'on allait autoriser. Demander un accord en désignant le
+     * mauvais geste, c'est demander un accord qui ne vaut rien.
+     */
+    @Test fun aTurboStepAsksForTheTurboConsentAndNotTheBlendOne() {
+        val x = EngineBench()
+        heat(x)
+        val p = CookPlan("t", "Turbo", listOf(
+            CookStep("Turbo 2 coups.", StepMachine(StepProgram.TURBO, seconds = 2, pulses = 2), null, Stop.AUTO, false, 0)), true, 0)
+        assertEquals(CookEngine.turboConsentPrompt, x.e.start(p, false))
+        assertNull("l'accord donné, la recette part", x.e.start(p, true))
+    }
+
+    /**
+     * **L'accord traverse jusqu'au Turbo.** `CookDriver.turboDown` ne le portait pas : une étape Turbo
+     * confirmée par Reprendre arrivait au contrôleur sans accord et s'y faisait refuser — l'impasse des
+     * recettes à étape Turbo restait entière sur un Smart, le message en moins. Le chemin complet est
+     * CookEngine → CookDriver → MachineClient → MachineService → `MachineController.turboPress`.
+     */
+    @Test fun theTurboConsentReachesTheController() {
+        val x = EngineBench()
+        val p = CookPlan("t", "Turbo", listOf(
+            CookStep("Turbo 2 coups.", StepMachine(StepProgram.TURBO, seconds = 2, pulses = 2), null, Stop.AUTO, false, 0)), true, 0)
+        assertNull(x.e.start(p, true))
+        assertTrue(x.until(10_000) { x.turboConsents.isNotEmpty() })
+        assertTrue("l'accord est arrivé jusqu'au contrôleur : ${x.turboConsents}", x.turboConsents.all { it })
+    }
+
+    /** Sans accord, le Turbo part sans accord : rien ne l'invente en chemin. */
+    @Test fun aTurboWithoutConsentCarriesNone() {
+        val x = EngineBench()
+        val p = CookPlan("t", "Turbo", listOf(
+            CookStep("Turbo 2 coups.", StepMachine(StepProgram.TURBO, seconds = 2, pulses = 2), null, Stop.AUTO, false, 0)), false, 0)
+        assertNull(x.e.start(p, false))
+        assertTrue(x.until(10_000) { x.turboConsents.isNotEmpty() })
+        assertTrue("aucun accord inventé : ${x.turboConsents}", x.turboConsents.none { it })
+    }
+
+    /** Et une recette qui mélange les deux gestes les nomme tous les deux : on autorise ce qui va arriver. */
+    @Test fun aPlanWithBothGesturesNamesBoth() {
+        val x = EngineBench()
+        val p = CookPlan("t", "Les deux", listOf(
+            CookStep("Mixer.", manual(10, 6), null, Stop.AUTO, false, 0),
+            CookStep("Turbo.", StepMachine(StepProgram.TURBO, seconds = 2, pulses = 2), null, Stop.AUTO, false, 0)), true, 0)
+        assertEquals(CookEngine.bothConsentPrompt, x.e.start(p, false))
+    }
+
     @Test fun contentAlreadyHotPausesUntilResumeConfirms() {
         val x = EngineBench()
         heat(x)
@@ -407,7 +459,7 @@ class CookEngineTest {
         val e = CookEngine(object : CookDriver {
             override fun start(spec: JobSpec, done: (Verdict) -> Unit) { ops += "start"; pending = done }
             override fun stop() { ops += "stop" }
-            override fun turboDown(accessory: Accessory, done: (Verdict) -> Unit) {}
+            override fun turboDown(accessory: Accessory, confirmedHot: Boolean, done: (Verdict) -> Unit) {}
             override fun turboUp() {}
         })
         val s = Snapshot(link = LinkState.READY, hasSample = true, bowlDetected = true)
@@ -427,7 +479,7 @@ class CookEngineTest {
         val e = CookEngine(object : CookDriver {
             override fun start(spec: JobSpec, done: (Verdict) -> Unit) = done(Verdict.OK)
             override fun stop() {}
-            override fun turboDown(accessory: Accessory, done: (Verdict) -> Unit) {}
+            override fun turboDown(accessory: Accessory, confirmedHot: Boolean, done: (Verdict) -> Unit) {}
             override fun turboUp() {}
         }, requireBowl = true)
         val plan = StepAnalysis.plan(pancake)

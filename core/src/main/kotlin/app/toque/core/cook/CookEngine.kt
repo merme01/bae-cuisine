@@ -22,7 +22,12 @@ interface CookDriver {
     fun start(spec: JobSpec, done: (Verdict) -> Unit)
     /** Arrête le programme en cours (toujours accepté par le contrôleur). */
     fun stop()
-    fun turboDown(accessory: Accessory, done: (Verdict) -> Unit)
+    /**
+     * @param confirmedHot accord explicite pour un coup de Turbo sur un bol **présumé** chaud. Sans lui,
+     *   une étape Turbo d'une recette ne peut pas franchir la règle de sûreté sur une base dont la
+     *   température n'est pas exploitable, quand bien même la personne aurait appuyé sur Reprendre.
+     */
+    fun turboDown(accessory: Accessory, confirmedHot: Boolean, done: (Verdict) -> Unit)
     fun turboUp()
     fun beep(kind: String) {}
     /** Journal : niveau 'I' (info), 'A' (attention), 'E' (erreur). */
@@ -147,7 +152,7 @@ class CookEngine(
         if (!snap.ready) return tr("Robot pas prêt : %s.", snap.faultMessage.ifEmpty { snap.link.label })
         if (snap.busy) return tr("Le robot est occupé : arrête d'abord le programme lancé sur son écran.")
         if (!bowl) return tr("Bol absent : mets le bol en place.")
-        if (plan.hotBlend && !hotBlendOk) return tr("Autorise le mixage chaud pour lancer cette recette.")
+        if (plan.hotBlend && !hotBlendOk) return consentPrompt(plan)
         val back = at in 1 until plan.steps.size || (at == 0 && remainingMs > 0)
         if (!back && lidOpen && plan.steps.firstOrNull()?.stop == Stop.AUTO) return tr("Ferme le couvercle du robot.")
         val r = Run(plan, hotBlendOk, from, wall(), scale)
@@ -416,7 +421,9 @@ class CookEngine(
         val hotNow = tempC >= 60
         if (m.program == StepProgram.TURBO && hotNow) { r.phase = PAUSED; r.message = tr("Turbo refusé : contenu à %d °C (60 °C maximum).", tempC); motorOff(); return }
         if ((s.hot || (hotNow && m.program != StepProgram.TURBO && m.tempC == 0 && (m.program == StepProgram.KNEAD || m.speed >= 4))) && !r.hotBlendOk) {
-            r.phase = PAUSED; r.hotPause = true; r.message = HOT_MESSAGE; motorOff(); return
+            r.phase = PAUSED; r.hotPause = true; motorOff()
+            r.message = if (m.program == StepProgram.TURBO) TURBO_HOT_MESSAGE else HOT_MESSAGE
+            return
         }
         r.phase = COOKING; r.message = ""
         // Turbo : N coups de 1 s séparés de 1 s (Safety.kt : 3 s max par appui), jamais N secondes d'affilée
@@ -471,7 +478,7 @@ class CookEngine(
             if (snap.motorOn || snap.rpm > 0) return   // le contrôleur refuserait (« moving ») : on attend l'arrêt
             r.turboPending = true
             val g = gen
-            driver.turboDown(m.accessory) { v -> onTurbo(g, v) }
+            driver.turboDown(m.accessory, r.hotBlendOk) { v -> onTurbo(g, v) }
         }
     }
 
@@ -490,7 +497,11 @@ class CookEngine(
     private fun refused(r: Run, v: Verdict) {
         motorOff()
         r.phase = PAUSED
-        if (v.has(SafetyPolicy.HOT_BLEND)) { r.hotPause = true; r.message = HOT_MESSAGE }
+        if (v.has(SafetyPolicy.HOT_BLEND)) {
+            r.hotPause = true
+            // Le geste de **cette** étape-ci : c'est lui que la reprise va autoriser.
+            r.message = if (r.r.steps.getOrNull(r.step)?.machine?.program == StepProgram.TURBO) TURBO_HOT_MESSAGE else HOT_MESSAGE
+        }
         else r.message = tr("Refusé par la sécurité du robot : %s.", v.violations.joinToString(" ; ") { it.message })
         driver.journal('A', "sécurité", "cuisson « ${r.r.title} » : étape ${r.step + 1} refusée : " +
             v.violations.joinToString(" ; ") { it.code + " — " + it.message })
@@ -577,7 +588,24 @@ class CookEngine(
         private const val NEVER = Long.MIN_VALUE / 4
         /** Sans signe du programme accepté au bout de ce délai : l'étape est considérée interrompue. */
         const val START_TIMEOUT_MS = 10_000L
+        /**
+         * Les deux messages de pause, et les trois demandes d'accord au lancement, **nomment le geste qu'on
+         * va autoriser**. Depuis que le Turbo sur contenu présumé chaud est confirmable (28/12), un accord
+         * demandé au nom du « mixage chaud » aurait porté sur autre chose que ce qui allait se produire :
+         * un accord qui désigne le mauvais geste ne vaut rien.
+         */
         val HOT_MESSAGE: String get() = tr("Contenu chaud : appuie sur Reprendre pour autoriser le mixage (bouchon en place).")
+        val TURBO_HOT_MESSAGE: String get() = tr("Contenu peut-être chaud : appuie sur Reprendre pour autoriser le Turbo (bouchon en place).")
+        val blendConsentPrompt: String get() = tr("Autorise le mixage chaud pour lancer cette recette.")
+        val turboConsentPrompt: String get() = tr("Autorise le Turbo sur un bol peut-être chaud pour lancer cette recette.")
+        val bothConsentPrompt: String get() = tr("Autorise le mixage chaud et le Turbo sur un bol peut-être chaud pour lancer cette recette.")
+
+        /** La demande d'accord qui correspond aux gestes que cette recette contient réellement. */
+        fun consentPrompt(plan: CookPlan): String {
+            val turbo = plan.steps.any { it.machine?.program == StepProgram.TURBO }
+            val other = plan.steps.any { it.machine != null && it.machine.program != StepProgram.TURBO }
+            return if (turbo && other) bothConsentPrompt else if (turbo) turboConsentPrompt else blendConsentPrompt
+        }
 
         fun settingMap(m: StepMachine): Map<String, Any?> = linkedMapOf(
             "program" to m.program.key, "seconds" to m.seconds, "speed" to m.speed, "tempC" to m.tempC,

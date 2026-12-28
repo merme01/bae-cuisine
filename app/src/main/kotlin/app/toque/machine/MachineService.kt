@@ -220,7 +220,8 @@ class MachineService : Service() {
                 if (d.containsKey("reverse")) (if (d.getBoolean("reverse")) "sens inverse" else "sens normal") else null,
                 if (d.containsKey("totalMs")) "durée " + d.getLong("totalMs") / 1000 + " s" else null,
             ).joinToString(", ")
-            Ipc.TURBO_DOWN -> "Turbo appuyé (" + (d.getString("accessory") ?: "lame") + ")"
+            Ipc.TURBO_DOWN -> "Turbo appuyé (" + (d.getString("accessory") ?: "lame") +
+                (if (d.getBoolean("hot")) ", bol peut-être chaud accepté" else "") + ")"
             Ipc.TURBO_UP -> "Turbo relâché"
             Ipc.TARE -> "balance remise à zéro"
             Ipc.CALIBRATE_SCALE -> "bol vide pesé (sans couvercle)"
@@ -283,7 +284,7 @@ class MachineService : Service() {
             }
             Ipc.TURBO_DOWN -> {
                 val acc = try { Accessory.valueOf(data.getString("accessory") ?: "") } catch (_: Exception) { Accessory.BLADE }
-                l.post { c -> reply(to, id, c.turboPress(acc)) }
+                l.post { c -> reply(to, id, c.turboPress(acc, data.getBoolean("hot"))) }
             }
             Ipc.TURBO_UP -> l.post { c -> c.turboRelease() }
             Ipc.TARE -> l.post { c -> c.tare() }

@@ -40,7 +40,7 @@ class CookRoutesTest {
     private val driver = object : CookDriver {
         override fun start(spec: JobSpec, done: (Verdict) -> Unit) { ops += "start ${spec.kind} ${spec.totalMs}"; done(verdict) }
         override fun stop() { ops += "stop" }
-        override fun turboDown(accessory: Accessory, done: (Verdict) -> Unit) { ops += "turbo"; done(verdict) }
+        override fun turboDown(accessory: Accessory, confirmedHot: Boolean, done: (Verdict) -> Unit) { ops += if (confirmedHot) "turbo+accord" else "turbo"; done(verdict) }
         override fun turboUp() { ops += "up" }
     }
     private val engine = CookEngine(driver)
@@ -346,7 +346,7 @@ class CookRoutesTest {
         assertEquals(200, post("/api/manual", "{\"program\":\"turbo\",\"pulses\":2,\"hotBlendOk\":true}", t).status)
         var now = 100L
         repeat(200) { now += 100; engine.tick(now, snap) }
-        assertTrue("le Turbo confirmé part sur le fil : phase=${engine.phase} ops=$ops", ops.contains("turbo"))
+        assertTrue("le Turbo confirmé part sur le fil, accord compris : phase=${engine.phase} ops=$ops", ops.contains("turbo+accord"))
         // Sur une base qui mesure, le degré revient dans le message et aucun accord n'ouvre quoi que ce soit.
         ops.clear()
         snap = snap.copy(actualTempC = 75, tempReliable = true, contentMayBeHot = false)

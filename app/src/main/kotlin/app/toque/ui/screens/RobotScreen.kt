@@ -195,7 +195,7 @@ class RobotScreen(a: MainActivity) : Screen(a) {
         val card = sheet("turbo", tr("Turbo"), tr("Coups très courts à vitesse maximale, sans chauffe. Contenu froid, bol rempli à moitié au plus. 3 secondes maximum par appui. Reste appuyé sur l'écran."))
         val col = card.getChildAt(1) as LinearLayout
         col.addView(HoldButton(c, tr("Maintenir pour Turbo"), onDown = {
-            a.machine.turboDown(Accessory.BLADE) { v -> if (!v.ok) a.refusal(v) }
+            a.turboPress(Accessory.BLADE)
         }, onUp = { a.machine.turboUp() }), Ui.lp(Ui.MATCH, Ui.u(76), t = 18))
         col.addView(Ui.button(c, tr("Fermer"), Ui.Style.GHOST, height = 56) { a.machine.turboUp(); a.closeOverlay() }, Ui.lp(Ui.MATCH, Ui.WRAP, t = 12))
         a.showOverlay(card, 760, dismissOnScrim = false)
