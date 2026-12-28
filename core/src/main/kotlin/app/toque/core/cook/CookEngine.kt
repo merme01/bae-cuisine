@@ -142,7 +142,11 @@ class CookEngine(
         if (i in r.consented) return true
         if (!r.launchConsent) return false
         val s = r.r.steps.getOrNull(i) ?: return false
-        return s.hot || s.machine?.program == StepProgram.TURBO
+        if (s.hot || s.machine?.program == StepProgram.TURBO) return true
+        // Plan qui demande l'accord (`hotBlend`) sans dire pour quelle étape : un plan construit à la main,
+        // comme le réglage manuel du téléphone (une seule étape). L'accord ne peut alors viser que ses
+        // étapes machine ; les plans de l'analyse, eux, marquent toujours l'étape.
+        return r.r.hotBlend && r.r.steps.none { it.hot } && s.machine != null
     }
 
     /** Dernier instantané reçu (sans faire avancer le temps). */

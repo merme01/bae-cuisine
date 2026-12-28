@@ -57,8 +57,6 @@ class CookScreen(a: MainActivity, private val recipe: Recipe, startStep: Int, pr
     private var launchedCount = 1
     /** Dernière phase de la série vue à l'écran (on ne suit que les changements de phase). */
     private var seenPhase = -1
-    /** « Mixer quand même » à chaud déjà accepté pendant cette recette : pas de nouvelle question. */
-    private var hotBlendOk = false
     /** Message fixe de l'étape (vérification, refus), réaffiché hors cuisson. */
     private var panelInfo = ""
 
@@ -399,13 +397,18 @@ class CookScreen(a: MainActivity, private val recipe: Recipe, startStep: Int, pr
         val m = recipe.steps[first].machine ?: return
         val left = if (first == resumeStep) resumeMs else 0
         val series = if (left > 0) null else series(first)
-        val whole = series ?: m.toJob(tr("Étape %d · %s", first + 1, recipe.title), hotBlendConfirmed = hotBlendOk) ?: return
+        // Aucun accord « contenu chaud » d'avance (COOK-N1) : chaque lancement le demande pour **son**
+        // geste, par la question de `MainActivity.startJob`, et la réponse ne vaut que pour ce programme-là.
+        // Un drapeau gardé pour tout l'écran faisait d'un « Mixer quand même » à l'étape 3 l'accord d'un
+        // mixage à l'étape 9, après une nouvelle chauffe ; le contrôleur, lui, efface l'accord dès qu'une
+        // chauffe part, si bien qu'une série « cuire puis mixer » redemande avant le mixage.
+        val whole = series ?: m.toJob(tr("Étape %d · %s", first + 1, recipe.title)) ?: return
         // reprise : seulement le temps qui restait
         val job = if (left <= 0 || left >= whole.totalMs) whole else whole.copy(totalMs = left, phases = if (whole.cyclic) whole.phases else whole.phases.map { it.copy(durationMs = left) })
         val count = series?.phases?.size ?: 1
         remember(first)
         a.liveCook = this
-        a.startJob(job, onHotConfirmed = { hotBlendOk = true }) { v ->
+        a.startJob(job) { v ->
             if (v.ok) {
                 resumeMs = 0
                 launchedStep = first
@@ -426,7 +429,7 @@ class CookScreen(a: MainActivity, private val recipe: Recipe, startStep: Int, pr
         if (n == 0) return null
         val machines = (first..first + n).map { recipe.steps[it].machine ?: return null }
         if (machines.any { it.program != StepProgram.MANUAL || it.accessory != machines[0].accessory }) return null
-        val phases = machines.map { it.toJob("", hotBlendOk)?.phases?.singleOrNull() ?: return null }
+        val phases = machines.map { it.toJob("")?.phases?.singleOrNull() ?: return null }
         val spec = JobSpec(
             kind = JobKind.MANUAL,
             label = tr("Étapes %d à %d · %s", first + 1, first + n + 1, recipe.title),
@@ -434,7 +437,6 @@ class CookScreen(a: MainActivity, private val recipe: Recipe, startStep: Int, pr
             totalMs = phases.sumOf { it.durationMs },
             cyclic = false,
             accessory = machines[0].accessory,
-            hotBlendConfirmed = hotBlendOk,
         )
         return spec.takeIf { SafetyPolicy.checkJob(it, a.snapshot.heat, a.codec).isEmpty() }
     }
