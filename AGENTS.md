@@ -2,7 +2,11 @@
 
 > Bae best bae cuisine is a fork of Toque (Wuki60/MrCuisineVibeConnect). The Android package is still `app.toque`
 > and the default work folder is still `C:\Toque`; the file to install is `BaeCuisine-X.Y.Z.apk` from this repository's releases.
-> From Linux or macOS: root with Toque's `toque-setup.sh`, then `sh tools/install-robot.sh`.
+> From Linux or macOS, **Connect SKMC 1200 only, never a Smart**: root with Toque's `toque-setup.sh` (an external script,
+> not part of this repository and not audited here: it has none of the Connect/Smart checks of `toque-setup.ps1`),
+> then `sh tools/install-robot.sh`. A **Smart (SKMS 1200 A1)** must never go through `toque-setup.sh`: its Connect
+> partition addresses would destroy a Smart. Go to *[The Smart branch](#the-smart-branch-skms-1200-a1)*; once the Smart
+> is rooted by hand, `sh tools/install-robot.sh <apk> <robot IP>` installs the app on it.
 
 This file is for an AI agent (Claude, ChatGPT, Copilot…) that a person has pointed at this
 repository with a request such as *"Install Bae on my Monsieur Cuisine Connect"*. It is the
