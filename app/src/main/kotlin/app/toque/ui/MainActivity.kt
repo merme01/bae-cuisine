@@ -19,6 +19,7 @@ import app.toque.Sessions
 import app.toque.Prefs
 import app.toque.R
 import app.toque.ToqueApp
+import app.toque.core.cook.CookEngine
 import app.toque.core.cook.StepAnalysis
 import app.toque.core.i18n.I18n
 import app.toque.core.i18n.tr
@@ -33,6 +34,7 @@ import app.toque.core.machine.Verdict
 import app.toque.recipes.LidlSync
 import app.toque.recipes.SyncService
 import app.toque.ui.screens.RecipeScreen
+import app.toque.ui.screens.RecipeSheets
 import app.toque.ui.screens.HomeScreen
 import app.toque.ui.screens.RecipesScreen
 import app.toque.ui.screens.RobotScreen
@@ -268,8 +270,21 @@ class MainActivity : Activity() {
             val at = if (fromStart) 0 else s.step
             val left = if (fromStart) 0L else s.remainingMs
             val err = WebControl.cook(s.recipeId, false, at, left, s.scale)
+            // réglages importés pas encore vérifiés pour cette recette : demandés à la reprise aussi, puis retenus
+            val toCheck = if (err == CookEngine.REVIEW_REFUSAL) app.recipes.get(s.recipeId)?.let { app.reviews.pending(it) }.orEmpty() else emptyList()
             when {
                 err == null -> push(RunScreen(this))
+                toCheck.isNotEmpty() -> RecipeSheets.reviewSettings(this, toCheck) { prints ->
+                    val e2 = WebControl.cook(s.recipeId, false, at, left, s.scale, reviewed = prints)
+                    when {
+                        e2 == null -> push(RunScreen(this))
+                        "mixage chaud" in e2 -> confirm(tr("Mixage chaud"), tr("Cette recette mixe un contenu chaud : gobelet en place, garde tes distances."), tr("D'accord"), icon = Icon.Kind.THERMO) {
+                            val e3 = WebControl.cook(s.recipeId, true, at, left, s.scale, reviewed = prints)
+                            if (e3 == null) push(RunScreen(this)) else toast(e3, Ui.WARN)
+                        }
+                        else -> toast(e2, Ui.WARN)
+                    }
+                }
                 err == tr("Autorise le mixage chaud pour lancer cette recette.") || "mixage chaud" in err -> confirm(tr("Mixage chaud"), tr("Cette recette mixe un contenu chaud : gobelet en place, garde tes distances."), tr("D'accord"), icon = Icon.Kind.THERMO) {
                     val e2 = WebControl.cook(s.recipeId, true, at, left, s.scale)
                     if (e2 == null) push(RunScreen(this)) else toast(e2, Ui.WARN)

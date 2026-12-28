@@ -141,6 +141,12 @@ class RecipeRepo(private val context: Context, private val prefs: Prefs = Prefs(
 
     private val shownLock = Any()
 
+    /** Nouveautés Lidl (date de première vue, écrite par la synchro) : à part du catalogue préparé, rien n'est repréparé. */
+    val news: NewRecipes by lazy { NewRecipes(File(context.filesDir, "nouveautes.json")) }
+
+    /** Nouveautés que le profil laisse voir (régime, allergies, enfant), les plus récentes d'abord. */
+    fun newsShown(max: Int = app.toque.core.recipes.Novelties.MAX_SHOWN): List<SearchIndex.Entry> = news.pick(shown(), max)
+
     val imagesDir: File get() = File(context.filesDir, "images").apply { mkdirs() }
 
     fun onChange(l: () -> Unit): () -> Unit {

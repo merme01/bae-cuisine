@@ -107,6 +107,9 @@ class SettingsScreen(a: MainActivity) : Screen(a) {
             a.machine.reconfigure { a.refusal(it) }
         }, Ui.lp(t = 22))
         safety.addView(toggle(tr("Enchaîner les étapes machine des recettes"), a.prefs.chainSteps) { a.prefs.chainSteps = it }, Ui.lp(t = 22))
+        safety.addView(toggle(tr("Vérifier les réglages importés"), a.prefs.requireReview) { a.prefs.requireReview = it }, Ui.lp(t = 22))
+        safety.addView(Ui.text(c, tr("Les réglages lus automatiquement dans une recette importée sont à confirmer une fois par recette. Inutile sur un Monsieur Cuisine Connect : les recettes Lidl sont écrites pour lui."), 15f, Ui.TEXT3)
+            .apply { setLineSpacing(0f, 1.1f) }, Ui.lp(t = 6))
 
         // ---- Appli téléphone (serveur app.toque.web)
         val phone = section(left, tr("Appli téléphone"), Icon.Kind.PHONE)
@@ -183,6 +186,15 @@ class SettingsScreen(a: MainActivity) : Screen(a) {
         b2.addView(Ui.button(c, tr("Importer de l'appli d'origine"), Ui.Style.SECONDARY, height = 52) { sync(online = false) }, Ui.lp(Ui.WRAP, Ui.WRAP, r = 10))
         lidl.addView(b2, Ui.lp(t = 6))
         lidl.addView(toggle(tr("Synchro automatique chaque nuit"), a.prefs.autoSync) { a.prefs.autoSync = it }, Ui.lp(t = 10))
+        // réglages importés vérifiés, retenus par recette (ReviewBook) : tout faire redemander, avec confirmation
+        lidl.addView(Ui.text(c, tr("Les réglages des recettes Lidl sont écrits pour le Monsieur Cuisine Connect : ils sont à vérifier une fois par recette, au premier lancement."),
+            14f, Ui.TEXT3).apply { setLineSpacing(0f, 1.1f) }, Ui.lp(t = 16))
+        lidl.addView(link(tr("Revérifier tous les réglages")) {
+            a.confirm(tr("Revérifier tous les réglages ?"), tr("Les réglages importés de toutes les recettes seront de nouveau à vérifier avant de lancer."), tr("Revérifier"), danger = true) {
+                val n = a.app.reviews.clear("robot")
+                a.toast(if (n == 0) tr("Aucun réglage vérifié pour l'instant.") else tr("Vérifications effacées pour %d recettes.", n))
+            }
+        }, Ui.lp(t = 4))
 
         // ---- Mises à jour (versions publiées sur github.com/rhaiza93/bae-cuisine)
         val updates = section(right, tr("Mises à jour"), Icon.Kind.SYNC)

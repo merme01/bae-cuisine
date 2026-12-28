@@ -12,6 +12,7 @@ import android.widget.LinearLayout
 import app.toque.core.i18n.tr
 import app.toque.core.recipes.Cookomix
 import app.toque.core.recipes.Recipe
+import app.toque.core.recipes.ReviewMarks
 import app.toque.core.recipes.StepMachine
 import app.toque.core.recipes.StepProgram
 import app.toque.ui.Icon
@@ -27,13 +28,17 @@ class CreateScreen(a: MainActivity, private val edit: Recipe? = null) : Screen(a
     override val title get() = if (edit == null) tr("Créer une recette") else tr("Modifier")
     override val tab = "recettes"
 
-    private class Draft(var text: String, var machine: StepMachine?)
+    /**
+     * Une étape du brouillon. [needsReview] : réglage importé pas encore vérifié (gardé à l'enregistrement) ;
+     * [reviewed] : l'utilisateur l'a validé ou modifié ici (la marque de la version précédente tombe).
+     */
+    private class Draft(var text: String, var machine: StepMachine?, var needsReview: Boolean = false, var reviewed: Boolean = false)
 
     private var name = edit?.title ?: ""
     private var servings = edit?.servings?.takeIf { it > 0 } ?: 4
     private var minutes = edit?.totalMinutes?.takeIf { it > 0 } ?: 30
     private var ingredients = edit?.allIngredients?.joinToString("\n") { i -> listOf(i.qty, i.unit, i.name).filter { it.isNotBlank() }.joinToString(" ") } ?: ""
-    private val steps = ArrayList<Draft>().apply { edit?.steps?.forEach { add(Draft(it.text, it.machine)) } }
+    private val steps = ArrayList<Draft>().apply { edit?.steps?.forEach { add(Draft(it.text, it.machine, it.needsReview)) } }
     private lateinit var stepBox: LinearLayout
     private lateinit var titleField: EditText
     private lateinit var ingField: EditText
@@ -112,6 +117,7 @@ class CreateScreen(a: MainActivity, private val edit: Recipe? = null) : Screen(a
             val col = Ui.vertical(c)
             col.addView(Ui.ellipsize(Ui.text(c, s.text.ifBlank { tr("(sans texte)") }, 18f, Ui.TEXT), 2))
             s.machine?.let { m -> col.addView(Ui.text(c, m.summary, 16f, Ui.ACCENT, Ui.MEDIUM), Ui.lp(t = 4)) }
+            if (s.needsReview && s.machine != null) col.addView(Ui.text(c, tr("Réglage importé : touche l'étape pour le vérifier."), 15f, Ui.WARN), Ui.lp(t = 2))
             row.addView(col, LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
             val x = Icon(c, Icon.Kind.CLOSE, Ui.TEXT2)
             x.setPadding(Ui.u(14), Ui.u(14), Ui.u(14), Ui.u(14))
@@ -131,6 +137,7 @@ class CreateScreen(a: MainActivity, private val edit: Recipe? = null) : Screen(a
     private fun stepSheet(s: Draft, isNew: Boolean) {
         var text = s.text
         var m = s.machine
+        var validated = false
         val card = Ui.card(c, 26f, Ui.SURFACE2)
         card.setPadding(Ui.u(26), Ui.u(20), Ui.u(26), Ui.u(18))
         val input = field(text, tr("Ajouter l'oignon et l'ail…"), 2) { text = it }
@@ -149,6 +156,12 @@ class CreateScreen(a: MainActivity, private val edit: Recipe? = null) : Screen(a
                 line.addView(t, LinearLayout.LayoutParams(0, Ui.u(48), 1f).apply { if (k < kinds.size - 1) rightMargin = Ui.u(8) })
             }
             box.addView(line)
+            // réglage importé, inchangé : on le valide explicitement (le modifier vaut aussi vérification)
+            if (s.needsReview && m != null && m == s.machine) {
+                val v = Ui.toggleChip(c, tr("J'ai vérifié ce réglage"), validated) { validated = !validated; draw() }
+                v.gravity = Gravity.CENTER
+                box.addView(v, Ui.lp(Ui.MATCH, Ui.u(48), t = 10))
+            }
             val cur = m ?: return
             stepper(box, tr("Durée"), { Ui.duration((m ?: cur).seconds) }) { d -> m = (m ?: cur).let { it.copy(seconds = nextSeconds(it, d)) } }
             if (cur.program == StepProgram.MANUAL) {
@@ -167,6 +180,9 @@ class CreateScreen(a: MainActivity, private val edit: Recipe? = null) : Screen(a
         buttons.addView(Ui.button(c, tr("OK"), Ui.Style.PRIMARY, Icon.Kind.CHECK, height = 56) {
             if (text.isBlank() && m == null) { a.toast(tr("Écris ce qu'il faut faire"), Ui.WARN); return@button }
             s.text = text.trim()
+            val marked = ReviewMarks.afterEdit(s.needsReview, s.machine, m, validated)
+            if (s.needsReview && !marked) s.reviewed = true
+            s.needsReview = marked
             s.machine = m
             if (isNew) steps += s
             a.hideKeyboard()
@@ -223,7 +239,8 @@ class CreateScreen(a: MainActivity, private val edit: Recipe? = null) : Screen(a
         if (r.totalMinutes > 0) minutes = r.totalMinutes.coerceIn(5, 600)
         ingField.setText(r.ingredients.joinToString("\n"))
         steps.clear()
-        r.steps.forEach { steps += Draft(it, Cookomix.setting(it)) }
+        // réglages lus dans le texte : à vérifier tant qu'on ne les a pas validés ou modifiés (enregistrés tels quels)
+        r.steps.forEach { t -> Cookomix.setting(t).let { m -> steps += Draft(t, m, needsReview = m != null) } }
         refresh.forEach { it() }
         drawSteps()
     }
@@ -250,7 +267,7 @@ class CreateScreen(a: MainActivity, private val edit: Recipe? = null) : Screen(a
             "steps" to steps.map { s ->
                 linkedMapOf("text" to s.text, "machine" to s.machine?.let { m ->
                     linkedMapOf("program" to m.program.key, "seconds" to m.seconds, "speed" to m.speed, "tempC" to m.tempC, "reverse" to m.reverse, "accessory" to m.accessory.name.lowercase(), "pulses" to m.pulses)
-                })
+                }, "needsReview" to s.needsReview, "reviewed" to s.reviewed)
             },
         ))
         if (id == null) { a.toast(err ?: tr("Refusé"), Ui.WARN); return }

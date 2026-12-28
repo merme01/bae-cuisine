@@ -9,7 +9,7 @@
 "use strict";
 const http = require("http");
 const CODE = process.argv[2], PORT = Number(process.argv[3] || 8090);
-if (!/^\d{4}$/.test(CODE || "")) { console.error("Usage : node tools/web-dev/test-api.js <code à 4 chiffres> [port]"); process.exit(2); }
+if (!/^\d{4,6}$/.test(CODE || "")) { console.error("Usage : node tools/web-dev/test-api.js <code d'appairage> [port]"); process.exit(2); }
 
 function call(method, path, body, opt) {
   opt = opt || {};
@@ -26,6 +26,8 @@ let pass = 0, fail = 0;
 function check(name, ok, detail) { if (ok) pass++; else fail++; console.log((ok ? "  OK   " : "  ÉCHEC ") + name + (ok || detail === undefined ? "" : "  → " + detail)); }
 
 (async () => {
+  // le simulateur accepte 90 commandes (POST) par minute et par appareil, fenêtre ouverte par la première : t0 la date
+  const t0 = Date.now();
   console.log("Sécurité");
   let r = await call("GET", "/api/info", undefined, { headers: { Host: "evil.example.com" } });
   check("nom de domaine étranger refusé (anti DNS rebinding)", r.status === 421, r.status);
@@ -136,6 +138,67 @@ function check(name, ok, detail) { if (ok) pass++; else fail++; console.log((ok 
   r = await call("POST", "/api/recipes/delete", { id: "perso-bechamel" }, T);
   check("refusé : supprimer une recette qui n'est pas à moi", r.status === 400);
   if (id) { r = await call("POST", "/api/recipes/delete", { id }, T); check("ma recette de test supprimée", r.status === 200); }
+
+  console.log("Réglages importés à vérifier (needsReview)");
+  // ces cas et les suivants dépassent les 90 commandes par minute du simulateur : on attend la fenêtre suivante
+  const pause = 62000 - (Date.now() - t0);
+  if (pause > 0) { console.log("  (pause de " + Math.ceil(pause / 1000) + " s : limite de 90 commandes par minute du simulateur)"); await wait(pause); }
+  const halt = () => call("POST", "/api/control", { action: "stop" }, T);   // une cuisson arrêtée n'empêche pas d'en lancer une autre
+  const mix = { program: "manuel", seconds: 20, speed: 5 }, cuit = { program: "manuel", seconds: 60, speed: 1, tempC: 90 };
+  const marks = async (rid) => (((await call("GET", "/api/recipes/" + encodeURIComponent(rid))).body || {}).steps || []).filter((s) => s.machine).map((s) => s.needsReview === true);
+  r = await call("POST", "/api/recipes", { recipe: { title: "Test import", steps: [{ text: "Mixer", machine: mix, needsReview: true }, { text: "Cuire", machine: cuit }] } }, T);
+  const nid = r.body && r.body.id;
+  check("import : la marque du brouillon est enregistrée", r.status === 200 && JSON.stringify(await marks(nid)) === "[true,false]", r.raw.slice(0, 80));
+  r = await call("POST", "/api/recipes", { recipe: { id: nid, title: "Test import", steps: [{ text: "Mixer bien", machine: mix }, { text: "Cuire", machine: cuit }] } }, T);
+  check("ré-enregistrement sans marque : la marque reste", r.status === 200 && JSON.stringify(await marks(nid)) === "[true,false]", JSON.stringify(await marks(nid)));
+  r = await call("POST", "/api/cook", { id: nid }, T);
+  const rv = (r.body && r.body.review) || [];
+  check("lancer sans confirmer les réglages importés : refusé, avec la liste du robot", r.status === 409 && /réglages importés/.test(r.raw) && rv.length === 1 && rv[0].step === 0 && typeof rv[0].print === "string", r.raw.slice(0, 120));
+  r = await call("POST", "/api/cook", { id: nid, reviewOk: true }, T);
+  check("reviewOk sans les réglages montrés : refusé", r.status === 409, r.raw.slice(0, 80));
+  r = await call("POST", "/api/cook", { id: nid, reviewOk: true, reviewed: rv.map((x) => x.print) }, T);
+  check("lancer après confirmation (reviewOk + reviewed) : accepté", r.status === 200, r.raw.slice(0, 80));
+  await halt();
+  r = await call("POST", "/api/cook", { id: nid }, T);
+  check("relancer : réglage déjà vérifié pour cette recette, plus de confirmation", r.status === 200, r.raw.slice(0, 80));
+  await halt();
+  // réglage changé (ré-enregistré avec une autre durée) : lui seul redevient à vérifier
+  const mix2 = Object.assign({}, mix, { seconds: 25 });
+  await call("POST", "/api/recipes", { recipe: { id: nid, title: "Test import", steps: [{ text: "Mixer", machine: mix2, needsReview: true }, { text: "Cuire", machine: cuit, needsReview: true }] } }, T);
+  r = await call("POST", "/api/cook", { id: nid }, T);
+  const rv2 = (r.body && r.body.review) || [];
+  check("réglages changés ou nouveaux : redemandés, eux seuls", r.status === 409 && rv2.length === 2 && rv2[0].setting.seconds === 25, r.raw.slice(0, 120));
+  r = await call("POST", "/api/cook", { id: nid, reviewOk: true, reviewed: [rv2[0].print, "manuel/1/10/0/0/blade/0"] }, T);
+  check("liste confirmée en partie : refusée, le reste redemandé", r.status === 409 && ((r.body || {}).review || []).length === 2, r.raw.slice(0, 120));
+  r = await call("POST", "/api/cook", { id: nid, reviewOk: true, reviewed: rv2.map((x) => x.print) }, T);
+  check("liste complète confirmée : accepté", r.status === 200, r.raw.slice(0, 80));
+  await halt();
+  r = await call("POST", "/api/reviews/forget", { id: nid });
+  check("revérifier sans appairage : refusé", r.status === 401, r.status);
+  r = await call("POST", "/api/reviews/forget", { id: nid }, T);
+  const again = await call("POST", "/api/cook", { id: nid }, T);
+  check("« Revérifier les réglages » : redemandés au lancement", r.status === 200 && again.status === 409 && ((again.body || {}).review || []).length === 2, again.raw.slice(0, 80));
+  r = await call("POST", "/api/reviews/forget", { all: true }, T);
+  check("« Revérifier tous les réglages » : accepté", r.status === 200 && typeof r.body.recipes === "number", r.raw.slice(0, 80));
+  r = await call("POST", "/api/recipes", { recipe: { id: nid, title: "Test import", steps: [{ text: "Mixer", machine: mix, reviewed: true }, { text: "Cuire", machine: cuit, reviewed: true }] } }, T);
+  check("validation explicite (reviewed) : la marque tombe", r.status === 200 && JSON.stringify(await marks(nid)) === "[false,false]", JSON.stringify(await marks(nid)));
+  if (nid) await call("POST", "/api/recipes/delete", { id: nid }, T);
+
+  console.log("Nouveautés Lidl (/api/news)");
+  r = await call("GET", "/api/news");
+  check("nouveautés publiques : liste, durée de vie 30 jours, 12 au plus", r.status === 200 && Array.isArray(r.body.news) && r.body.days === 30 && r.body.max === 12, r.raw.slice(0, 80));
+  r = await call("POST", "/api/recipes", { recipe: { title: "Test nouveauté", steps: [{ text: "Mixer", machine: mix }] } }, T);
+  const wid = r.body && r.body.id;
+  await call("POST", "/api/sim", { action: "news", id: wid, days: 2 });
+  r = await call("GET", "/api/news");
+  check("recette arrivée il y a 2 jours : nouvelle, avec sa date", (r.body.news || []).some((x) => x.id === wid && x.seen > 0), r.raw.slice(0, 120));
+  await call("POST", "/api/sim", { action: "news", id: wid, days: 40 });
+  r = await call("GET", "/api/news");
+  check("arrivée il y a 40 jours : plus nouvelle", !(r.body.news || []).some((x) => x.id === wid), r.raw.slice(0, 120));
+  await call("POST", "/api/sim", { action: "news", id: wid, days: 1 });
+  if (wid) await call("POST", "/api/recipes/delete", { id: wid }, T);
+  r = await call("GET", "/api/news");
+  check("recette retirée du catalogue : plus dans les nouveautés", !(r.body.news || []).some((x) => x.id === wid), r.raw.slice(0, 120));
 
   console.log("Données partagées");
   const before = (await call("GET", "/api/state")).body.rev;

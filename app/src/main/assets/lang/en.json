@@ -1423,5 +1423,21 @@
   "Non : l'écran d'origine (ou un autre lanceur) s'ouvre au démarrage ; Bae reste joignable depuis le téléphone.": "No: the stock screen (or another launcher) opens at startup; Bae stays reachable from the phone.",
   "ADB par le Wi-Fi (port 5555)": "ADB over Wi-Fi (port 5555)",
   "Actif : sur le PC, adb connect %s:5555. Coupe-le quand tu as fini : tout appareil du Wi-Fi pourrait s'y connecter.": "On: on the PC, adb connect %s:5555. Turn it off when you are done: any device on the Wi-Fi could connect.",
-  "Coupé : il faut un câble USB pour ADB.": "Off: ADB needs a USB cable."
+  "Coupé : il faut un câble USB pour ADB.": "Off: ADB needs a USB cable.",
+  "Réglages à vérifier": "Settings to check",
+  "Ces réglages ont été lus automatiquement dans la recette importée. Compare-les au texte de chaque étape avant de lancer : le robot les enchaînera seul.": "These settings were read automatically from the imported recipe. Compare them with the text of each step before starting: the robot will run them one after another on its own.",
+  "J'ai vérifié les réglages": "I've checked the settings",
+  "Réglage importé : touche l'étape pour le vérifier.": "Imported setting: tap the step to check it.",
+  "Nouveautés · %d": "New · %d",
+  "Revérifier les réglages": "Check the settings again",
+  "Les réglages importés seront redemandés au prochain lancement.": "The imported settings will be asked again at the next start.",
+  "Les réglages des recettes Lidl sont écrits pour le Monsieur Cuisine Connect : ils sont à vérifier une fois par recette, au premier lancement.": "Lidl recipe settings are written for the Monsieur Cuisine Connect: check them once per recipe, at the first start.",
+  "Revérifier tous les réglages": "Check all settings again",
+  "Revérifier tous les réglages ?": "Check all settings again?",
+  "Les réglages importés de toutes les recettes seront de nouveau à vérifier avant de lancer.": "The imported settings of every recipe will have to be checked again before starting.",
+  "Revérifier": "Check again",
+  "Aucun réglage vérifié pour l'instant.": "No settings checked yet.",
+  "Vérifications effacées pour %d recettes.": "Checks cleared for %d recipes.",
+  "Vérifier les réglages importés": "Check imported settings",
+  "Les réglages lus automatiquement dans une recette importée sont à confirmer une fois par recette. Inutile sur un Monsieur Cuisine Connect : les recettes Lidl sont écrites pour lui.": "Settings read automatically from an imported recipe have to be confirmed once per recipe. Not needed on a Monsieur Cuisine Connect: Lidl recipes are written for it."
 }

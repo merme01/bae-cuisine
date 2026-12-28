@@ -25,6 +25,13 @@ class ToqueApp : Application() {
     val sessions: Sessions by lazy { Sessions(prefs) }
     val led: LedRing by lazy { LedRing(this) }
     val sounds: app.toque.ui.Sounds by lazy { app.toque.ui.Sounds(this, prefs) }
+    /**
+     * Réglages importés vérifiés, par recette (files/reglages-verifies.json, SafeFile) : partagés par le moteur de
+     * cuisson (Lancer, /api/cook, reprise) et le pas à pas ; à part des recettes, que la synchro de nuit réécrit.
+     */
+    val reviews: app.toque.core.recipes.ReviewBook by lazy {
+        app.toque.core.recipes.ReviewBook(java.io.File(filesDir, "reglages-verifies.json")) { msg -> log.write("vérification", msg) }
+    }
 
     override fun onCreate() {
         super.onCreate()

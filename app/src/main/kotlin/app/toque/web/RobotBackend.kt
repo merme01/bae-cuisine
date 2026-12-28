@@ -7,6 +7,7 @@ import app.toque.core.i18n.tr
 import app.toque.recipes.OnlineTranslator
 import app.toque.recipes.RecipeRepo
 import app.toque.core.machine.Snapshot
+import app.toque.core.recipes.Novelties
 import app.toque.core.json.Json
 import app.toque.core.machine.RootShell
 import java.io.File
@@ -40,6 +41,18 @@ class RobotBackend(private val app: ToqueApp, private val cook: WebCook) : WebBa
             list = c
             return c
         }
+    }
+
+    /**
+     * Nouveautés Lidl encore au catalogue (date de première vue sur ce robot), les plus récentes d'abord. Non filtrées
+     * par le profil (route publique) : le téléphone applique son régime ; il en montre au plus « max ».
+     */
+    override fun news(): Map<String, Any?> {
+        val repo = app.recipes
+        val st = repo.news.state
+        val list = repo.news.pick(repo.index.entries, Novelties.MAX_KEPT)
+        return linkedMapOf("news" to list.map { linkedMapOf("id" to it.id, "seen" to st.seen[it.id]) },
+            "days" to Novelties.TTL_MS / 86_400_000L, "max" to Novelties.MAX_SHOWN)
     }
 
     override fun recipeDetail(id: String): Map<String, Any?>? {
@@ -79,7 +92,7 @@ class RobotBackend(private val app: ToqueApp, private val cook: WebCook) : WebBa
         null
     }
 
-    override fun state(): Map<String, Any?> = StateJson.state(snapshot, cook.engine.view(), cook.service.store.rev)
+    override fun state(): Map<String, Any?> = StateJson.state(snapshot, cook.engine.view(), cook.service.store.rev, app.prefs.requireReview)
 
     override fun command(path: String, body: Map<String, Any?>): WebBackend.Outcome? {
         if (path == "/api/sleep") return sleep()

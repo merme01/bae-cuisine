@@ -96,6 +96,16 @@ class RecipeScreen(a: MainActivity, private val recipe: Recipe, plan: app.toque.
                 }
             }
         }
+        // réglages importés déjà vérifiés pour cette recette : on peut les faire redemander au prochain lancement
+        if (a.prefs.requireReview && a.app.reviews.hasAny(recipe.id)) {
+            var again: View? = null
+            again = Ui.button(c, tr("Revérifier les réglages"), Ui.Style.GHOST, Icon.Kind.CHECK, height = 46, textSize = 16f) {
+                a.app.reviews.forget(recipe.id, "robot")
+                again?.visibility = View.GONE
+                a.toast(tr("Les réglages importés seront redemandés au prochain lancement."))
+            }
+            left.addView(again, Ui.lp(Ui.MATCH, Ui.WRAP, t = 6))
+        }
         root.addView(left, LinearLayout.LayoutParams(Ui.u(320), Ui.MATCH).apply { rightMargin = Ui.u(18) })
 
         // ---- colonne droite : onglets
@@ -293,12 +303,22 @@ class RecipeScreen(a: MainActivity, private val recipe: Recipe, plan: app.toque.
 
     /** Le robot enchaîne tout seul, s'arrête pour les ajouts (même moteur que le téléphone). */
     private fun launch(hotBlend: Boolean) {
+        // réglages importés pas encore vérifiés pour cette recette : montrés d'abord, et leurs empreintes ne sont envoyées
+        // qu'après « J'ai vérifié les réglages » ; une fois confirmés, ils ne sont plus redemandés (ReviewBook)
+        var reviewed: List<String>? = null
         fun go(ok: Boolean) {
-            val err = WebControl.cook(recipe.id, ok)
+            val err = WebControl.cook(recipe.id, ok, reviewed = reviewed)
+            // la recette a changé entre-temps (synchro) : la nouvelle liste est montrée, puis on relance
+            val fresh = if (err == app.toque.core.cook.CookEngine.REVIEW_REFUSAL) a.app.recipes.get(recipe.id)?.let { a.app.reviews.pending(it) }.orEmpty() else emptyList()
+            if (fresh.isNotEmpty()) { RecipeSheets.reviewSettings(a, fresh) { p -> reviewed = p; view.post { go(ok) } }; return }
             if (err != null) { a.app.log.write("programme", "refusé : $err"); a.cue(app.toque.ui.Sounds.Cue.REFUSED); a.toast(err, Ui.WARN) } else a.push(RunScreen(a))
         }
-        if (hotBlend) a.confirm(tr("Mixage chaud"), tr("Cette recette mixe un contenu chaud : gobelet en place, bol pas trop rempli, garde tes distances."), tr("D'accord"), icon = Icon.Kind.THERMO) { view.post { checkAndGo { go(true) } } }
-        else checkAndGo { go(false) }
+        fun next() {
+            if (hotBlend) a.confirm(tr("Mixage chaud"), tr("Cette recette mixe un contenu chaud : gobelet en place, bol pas trop rempli, garde tes distances."), tr("D'accord"), icon = Icon.Kind.THERMO) { view.post { checkAndGo { go(true) } } }
+            else checkAndGo { go(false) }
+        }
+        val toCheck = a.app.reviews.pending(recipe)
+        if (toCheck.isNotEmpty()) RecipeSheets.reviewSettings(a, toCheck) { p -> reviewed = p; view.post { next() } } else next()
     }
 
     /** Avant de lancer : une autre recette qui attend se met de côté ; puis ce qui manque est montré en direct, le bouton s'allume quand tout est bon. */

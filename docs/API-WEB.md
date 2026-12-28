@@ -20,7 +20,8 @@ dans `core/`, avec tests).
 |---|---|
 | `GET /api/info` | `{name, robot, version, recipes, simulator?}` |
 | `GET /api/recipes` | `{recipes: [{id, title, theme, cuisine, plat, minutes, servings, difficulty, source, image, stops, tags, ing, favorite?}]}` : liste allégée, `favorite` présent seulement s'il est vrai ; les mots-clés de recherche sont recalculés sur le téléphone à partir de `ing` |
-| `GET /api/recipes/{id}` | fiche complète : idem + `ingredients`, `steps[]` (chaque étape a `stop` : `add`, `hand`, `auto`, `end`), `hotBlend` |
+| `GET /api/recipes/{id}` | fiche complète : idem + `ingredients`, `steps[]` (chaque étape a `stop` : `add`, `hand`, `auto`, `end` ; `needsReview: true` si son réglage a été importé et pas encore vérifié), `hotBlend` |
+| `GET /api/news` | nouveautés Lidl : `{news: [{id, seen}], days: 30, max: 12}`. `seen` est la date de première vue sur ce robot, en ms. La synchro de nuit la note quand elle reçoit une recette absente de l'index et du catalogue. La liste va de la plus récente à la plus ancienne, sur 30 jours, et ne garde que les recettes encore au catalogue. Elle n'est pas filtrée par le profil : le téléphone applique son régime et en montre `max` au plus. La première synchro après la mise en place, ou celle qui remplit un catalogue vide, ne marque rien. |
 | `GET /api/events` | flux SSE : l'état (même forme que `/api/state`) poussé à chaque changement |
 | `GET /api/image/{id}` | vignette WebP 360 px ; `?s=l` : grande photo 1080 px (fichiers locaux, cache immuable) |
 | `GET /api/state` | `{machine: {ready, lidOpen, bowl, weightG, tempC, speed, reverse, message}, run: null \| {...}}` |
@@ -36,7 +37,9 @@ de fin), `stopped`. Autres champs : `step`, `steps`, `text`, `setting`, `remaini
 |---|---|
 | `POST /api/pair {code}` | code à 6 chiffres affiché sur le robot → `{token}` |
 | `POST /api/cook {id, hotBlendOk, scale?}` | `scale` : proportions (0,25 à 4) ; les pesées suivent, refus si le bol déborde |
-| `POST /api/cook {id, hotBlendOk}` | lance la recette ; refusé si bol absent, couvercle ouvert (première étape enchaînée), mixage chaud non autorisé |
+| `POST /api/cook {id, hotBlendOk, reviewOk?, reviewed?}` | lance la recette ; refusé (409) si le bol est absent, si le couvercle est ouvert (première étape enchaînée) ou si le mixage chaud n'est pas autorisé. Réglages importés (`needsReview`) : le robot retient, **par recette**, ceux déjà vérifiés (clé : id + empreinte du réglage, voir plus bas). S'il en reste, refus 409 `{error: "Vérifie les réglages importés de cette recette avant de la lancer.", review: [{step, text, setting, print}]}` : c'est la liste, calculée par le robot, à montrer. L'appli la montre, fait cocher « J'ai vérifié ces réglages », puis renvoie `reviewOk: true` et `reviewed: [print…]`. Le robot accepte seulement si chaque réglage de SA liste y figure, et n'enregistre que ceux-là (une empreinte en trop est ignorée). Les lancements suivants de la recette partent sans confirmation, tant que ces réglages ne changent pas. Une reprise (`at`) suit la même règle. |
+| `POST /api/reviews/forget {id}` · `{all: true}` | « Revérifier les réglages » : efface les vérifications d'une recette (`{ok, forgotten}`), ou de toutes (`{ok, recipes: N}`) ; les réglages importés seront redemandés au prochain lancement. 400 sans `id` ni `all`. |
+| `POST /api/recipes {recipe: {id?, title, servings, totalMinutes, ingredients, steps: [{text, machine?, weigh?, needsReview?, reviewed?}], tags?, notes?}}` | crée ou remplace une recette perso (`user-…`), avec les limites de sécurité. `needsReview: true` : le réglage vient d'un import et reste à vérifier. `reviewed: true` : l'utilisateur l'a validé ou modifié, et la marque tombe. Sans l'un ni l'autre, une étape garde la marque d'un réglage identique de la version précédente : un simple ré-enregistrement ne retire jamais une marque (`core/.../recipes/ReviewMarks.kt`). |
 | `POST /api/control {action}` | `pause`, `resume`, `stop`, `added` (« c'est ajouté / fait »), `wait` (annule une reprise), `timer {minutes}`, `clear` |
 | `POST /api/favorite {id, on}` | favori |
 | `POST /api/manual {program, seconds, speed, tempC, reverse, accessory, pulses, label, hotBlendOk}` | mode manuel : une commande = une étape lancée par le même moteur (mêmes contrôles et limites) |
@@ -48,12 +51,20 @@ de fin), `stopped`. Autres champs : `step`, `steps`, `text`, `setting`, `remaini
 | `POST /api/tare` | remet la balance à zéro (`machine.tareG`) |
 | `POST /api/sleep` | éteint l'écran du robot (touche marche d'Android, par root ; son bouton rotatif le rallume) ; 409 pendant un programme, une pause ou une recette en cours ; sans effet si l'écran est déjà éteint (`already: true`) |
 
+Simulateur, nouveautés : il n'y a pas de synchro. `POST /api/sim {action: "news", id, days}` fait « arriver » une recette il y a `days`
+jours.
+
 ## Règles de reprise automatique
 
 - Le robot ne reprend jamais couvercle ouvert ni bol absent ; il passe en pause si le couvercle s'ouvre en cuisson.
 - Ajout pesé : poids atteint (95 %) **et** couvercle refermé. Ajout non pesé : couvercle ouvert puis refermé, ou `added`.
 - Toute reprise passe par un décompte de 5 s avec bip, annulable (`wait`).
 - Mixage d'un contenu à 60 °C ou plus : accord donné une fois au lancement (`hotBlendOk`), sinon pause.
+- Réglages importés pas encore vérifiés (`needsReview`) : accord donné au premier lancement (`reviewOk` + `reviewed`),
+  après les avoir montrés, puis retenu pour la recette (`files/reglages-verifies.json`, 400 recettes au plus). Empreinte
+  d'un réglage : `programme/secondes/vitesse/°C/inverse(0|1)/accessoire/impulsions`, par exemple `manuel/600/1/100/0/blade/0`.
+  L'index de l'étape n'en fait pas partie : une étape déplacée garde sa vérification, un réglage modifié (synchro,
+  « Modifier ») redevient à vérifier. Le mode manuel (`/api/manual`) n'est pas concerné.
 - Turbo : jamais automatique (étape `hand`).
 - Toutes les limites de `core/.../machine/Safety.kt` restent appliquées par `MachineController`.
 

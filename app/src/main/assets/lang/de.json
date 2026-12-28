@@ -1423,5 +1423,21 @@
   "Non : l'écran d'origine (ou un autre lanceur) s'ouvre au démarrage ; Bae reste joignable depuis le téléphone.": "Nein: Beim Start öffnet sich der Originalbildschirm (oder ein anderer Launcher); Bae bleibt vom Handy aus erreichbar.",
   "ADB par le Wi-Fi (port 5555)": "ADB über WLAN (Port 5555)",
   "Actif : sur le PC, adb connect %s:5555. Coupe-le quand tu as fini : tout appareil du Wi-Fi pourrait s'y connecter.": "Aktiv: am PC adb connect %s:5555. Danach wieder ausschalten: jedes Gerät im WLAN könnte sich verbinden.",
-  "Coupé : il faut un câble USB pour ADB.": "Aus: Für ADB ist ein USB-Kabel nötig."
+  "Coupé : il faut un câble USB pour ADB.": "Aus: Für ADB ist ein USB-Kabel nötig.",
+  "Réglage importé : touche l'étape pour le vérifier.": "Importierte Einstellung: Tippe auf den Schritt, um sie zu prüfen.",
+  "Nouveautés · %d": "Neuheiten · %d",
+  "Revérifier les réglages": "Einstellungen erneut prüfen",
+  "Les réglages importés seront redemandés au prochain lancement.": "Die importierten Einstellungen werden beim nächsten Start erneut abgefragt.",
+  "Réglages à vérifier": "Zu prüfende Einstellungen",
+  "Ces réglages ont été lus automatiquement dans la recette importée. Compare-les au texte de chaque étape avant de lancer : le robot les enchaînera seul.": "Diese Einstellungen wurden automatisch aus dem importierten Rezept gelesen. Vergleiche sie vor dem Start mit dem Text jedes Schritts: Das Gerät führt sie selbstständig nacheinander aus.",
+  "J'ai vérifié les réglages": "Ich habe die Einstellungen geprüft",
+  "Les réglages des recettes Lidl sont écrits pour le Monsieur Cuisine Connect : ils sont à vérifier une fois par recette, au premier lancement.": "Die Einstellungen der Lidl-Rezepte sind für den Monsieur Cuisine Connect geschrieben: Sie sind einmal pro Rezept beim ersten Start zu prüfen.",
+  "Revérifier tous les réglages": "Alle Einstellungen erneut prüfen",
+  "Revérifier tous les réglages ?": "Alle Einstellungen erneut prüfen?",
+  "Les réglages importés de toutes les recettes seront de nouveau à vérifier avant de lancer.": "Die importierten Einstellungen aller Rezepte müssen vor dem Start erneut geprüft werden.",
+  "Revérifier": "Erneut prüfen",
+  "Aucun réglage vérifié pour l'instant.": "Bisher wurde keine Einstellung geprüft.",
+  "Vérifications effacées pour %d recettes.": "Prüfungen für %d Rezepte gelöscht.",
+  "Vérifier les réglages importés": "Importierte Einstellungen prüfen",
+  "Les réglages lus automatiquement dans une recette importée sont à confirmer une fois par recette. Inutile sur un Monsieur Cuisine Connect : les recettes Lidl sont écrites pour lui.": "Einstellungen, die automatisch aus einem importierten Rezept gelesen wurden, müssen einmal pro Rezept bestätigt werden. Auf einem Monsieur Cuisine Connect nicht nötig: Die Lidl-Rezepte sind für ihn geschrieben."
 }

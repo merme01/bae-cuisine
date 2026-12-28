@@ -78,6 +78,18 @@ class Prefs(context: Context) {
             p.edit().putBoolean("requireBowl", v).commit()
         }
 
+    /**
+     * Demander la vérification des réglages lus automatiquement dans une recette importée.
+     *
+     * Éteint : sur un Monsieur Cuisine Connect, les réglages des recettes Lidl sont écrits pour lui, rien n'est
+     * demandé. Un robot dont les réglages importés visent une autre machine l'allume.
+     */
+    var requireReview: Boolean
+        get() = p.getBoolean("requireReview", false)
+        set(v) {
+            p.edit().putBoolean("requireReview", v).commit()
+        }
+
     /** Montée progressive de la vitesse quand le contenu est chaud (≥ 60 °C). */
     var hotRamp: Boolean
         get() = p.getBoolean("hotRamp", true)

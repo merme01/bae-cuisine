@@ -116,7 +116,10 @@ data class Step(
     val weigh: Weigh? = null,
     /** Réglage importé non vérifié : l'utilisateur doit le confirmer avant d'exécuter. */
     val needsReview: Boolean = false,
-)
+) {
+    /** Étape réduite à son réglage : rien à comparer au texte, le résumé dit déjà tout. */
+    val settingOnly: Boolean get() = machine != null && (text.isBlank() || text == machine.summary)
+}
 
 data class Recipe(
     val id: String,
@@ -212,7 +215,8 @@ object RecipeCodec {
                 val g = wm.int("grams") ?: 0
                 if (g > 0) Weigh(wm.str("label").orEmpty(), g) else null
             }
-            if (text.isEmpty() && mc == null) null else Step(text, mc, w, s.bool("needsReview") ?: false)
+            // une marque n'a de sens que sur un réglage
+            if (text.isEmpty() && mc == null) null else Step(text, mc, w, mc != null && (s.bool("needsReview") ?: false))
         }
         return Recipe(
             id = id,

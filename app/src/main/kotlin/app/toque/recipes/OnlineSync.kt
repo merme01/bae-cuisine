@@ -73,6 +73,12 @@ class OnlineSync(private val context: Context, private val prefs: Prefs, private
 
         // 2. Fiches nouvelles ou modifiées ; pour les autres, seuls l'auteur et la note sont mis à jour.
         val present = repo.ids()
+        // nouveautés (R0) : une fiche jamais vue (ni dans l'index ni au catalogue) est datée à son arrivée ; la première
+        // synchro après la mise en place, ou celle qui remplit un catalogue vide, ne marque rien (Novelties.quiet)
+        val indexedBefore = HashSet(index.keys)
+        val quiet = repo.news.state.quiet(present.size)
+        repo.news.update { it.started(System.currentTimeMillis()) }
+        var arrivedNew = 0
         val todo = entries.filter { e ->
             McOnline.updatedOf(index[e.apiId.toString()]) != e.updated || McOnline.toqueId(e.apiId) !in present
         }
@@ -94,7 +100,13 @@ class OnlineSync(private val context: Context, private val prefs: Prefs, private
             progress(tr("Recettes : %d / %d", i + 1, todo.size))
             try {
                 val r = McOnline.parseRecipe(get(McOnline.recipeUrl(e.apiId), language))
-                if (r != null) batch += r
+                if (r != null) {
+                    batch += r
+                    val id = McOnline.toqueId(e.apiId)
+                    val known = e.apiId.toString() in indexedBefore || id in present
+                    if (!known && !quiet) arrivedNew++
+                    repo.news.update { it.arrived(id, known, quiet, System.currentTimeMillis()) }
+                }
                 index[e.apiId.toString()] = e.stamp
                 inARow = 0
             } catch (ex: IOException) {
@@ -121,6 +133,11 @@ class OnlineSync(private val context: Context, private val prefs: Prefs, private
         repo.removeAllExcept(keep, rebuild = false)
         val kept = entries.map { it.apiId.toString() }.toHashSet()
         index.keys.retainAll(kept)
+        // nouveautés expirées (30 jours) ou retirées du site : oubliées
+        val now = System.currentTimeMillis()
+        repo.news.update { n -> n.purged(now) { it in keep } }
+        repo.news.save()?.let { log.write("synchro", "nouveautés non enregistrées : $it") }
+        if (arrivedNew > 0) log.write("synchro", "$arrivedNew nouvelles recettes Lidl")
         writeIndex(language, index)
         repo.refresh()
 
@@ -136,6 +153,8 @@ class OnlineSync(private val context: Context, private val prefs: Prefs, private
     private fun save(batch: MutableList<Recipe>, index: Map<String, String>, language: String) {
         if (batch.isNotEmpty()) repo.upsertAll(ArrayList(batch), rebuild = false)
         batch.clear()
+        // nouveautés d'abord : une coupure entre les deux fichiers fait relire la fiche, jamais oublier sa date
+        repo.news.save()?.let { log.write("synchro", "nouveautés non enregistrées : $it") }
         writeIndex(language, index)
     }
 

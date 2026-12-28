@@ -142,7 +142,7 @@
       let data = null;
       try { data = await res.json(); } catch (_) {}
       if (res.status === 401) { api.token = null; store.set("token", null); const err = new Error((data && data.error) || T("Appairage nécessaire")); err.auth = true; throw err; }
-      if (!res.ok) throw new Error((data && data.error) || T("Erreur {0}", res.status));
+      if (!res.ok) { const err = new Error((data && data.error) || T("Erreur {0}", res.status)); err.status = res.status; err.data = data; throw err; }
       return data;
     },
     get: (p) => api.call("GET", p),
@@ -171,6 +171,8 @@
     rtab: "ing",
     checked: {},
     picks: null,
+    newSeen: new Map(),    // nouveautés Lidl : id → date de première vue sur le robot (/api/news)
+    newsMax: 12,
     all: [],
     diet: (() => { try { return JSON.parse(store.get("diet") || "[]"); } catch (_) { return []; } })(),
     exclude: (() => { try { return JSON.parse(store.get("exclude") || "[]"); } catch (_) { return []; } })(),
@@ -207,6 +209,7 @@
     { id: "deja", group: "listes", label: "Déjà faites", test: (r) => ((S.notes[r.id] || {}).made || []).length > 0 },
     { id: "jamais", group: "listes", label: "Jamais faites", test: (r) => !((S.notes[r.id] || {}).made || []).length },
     { id: "batch", group: "listes", label: "Batch cooking", test: (r) => r.tagsN.includes("batch cooking") },
+    { id: "nouveau", group: "listes", label: "Nouveautés Lidl (30 derniers jours)", short: "Nouveautés", test: (r) => S.newSeen.has(r.id) },
   ];
   const FBYID = new Map(FILTERS.map((f) => [f.id, f]));
   // un filtre gardé d'une ancienne version (régime, « Mes recettes »…) est simplement oublié
@@ -255,6 +258,12 @@
     const list = data.recipes || [];
     setRecipes(list.map((r) => Object.assign({}, r)));
     try { store.set("recipes", JSON.stringify({ list })); } catch (_) {}
+    await loadNews();
+  }
+  // nouveautés Lidl (date de première vue sur le robot) : sans profil côté robot, filtrées ici par le régime (S.recipes)
+  async function loadNews() {
+    try { const d = await api.get("/api/news"); S.newSeen = new Map((d.news || []).map((x) => [x.id, x.seen])); S.newsMax = d.max || 12; S.picks = null; }
+    catch (_) { /* robot plus ancien ou hors ligne : pas de nouveautés */ }
   }
   // fiche complète chargée dès que le doigt touche la carte (avant même qu'il se lève)
   const pending = {};
@@ -320,6 +329,7 @@
       sweet: seeded(nice.filter((r) => r.theme === "Sucré" && r.stops <= 3), 10, 4),
       world: seeded(S.recipes.filter((r) => r.cuisine && r.cuisine !== "Français" && r.theme === "Salé"), 10, 5),
       salty: seeded(nice.filter((r) => r.theme === "Salé" && r.plat === "Plats"), 1, 6)[0],
+      news: S.newSeen.size ? S.recipes.filter((r) => S.newSeen.has(r.id)).sort((a, b) => S.newSeen.get(b.id) - S.newSeen.get(a.id) || (a.id < b.id ? -1 : 1)).slice(0, S.newsMax) : [],
       sugar: seeded(nice.filter((r) => r.theme === "Sucré" && /gateau|tarte|fondant|chocolat/.test(r.tN)), 1, 7)[0],
     };
     return S.picks;
@@ -502,6 +512,7 @@
         h("a", { class: "qt", href: "#semaine" }, svg(ICON.cart), h("b", null, T("Ma semaine")), h("span", null, T("repas et courses"))),
         h("button", { class: "qt", onclick: () => goRecipes({ filters: ["rapide"] }) }, svg(ICON.clock), h("b", null, T("Rapide")), h("span", null, T("30 min max"))),
         h("button", { class: "qt", onclick: () => goRecipes({ filters: ["fav"] }) }, svg(ICON.heart), h("b", null, T("Favoris")), h("span", null, favs.length ? T(favs.length > 1 ? "{0} recettes" : "{0} recette", favs.length) : T("à remplir")))),
+      shelf(T("Nouveautés"), P.news, () => goRecipes({ filters: ["nouveau"] })),
       shelf(T("Ce soir, vite fait"), P.tonight, () => goRecipes({ theme: "Salé", filters: ["rapide"], sort: "fast" })),
       devBox(),
     ];
@@ -690,12 +701,14 @@
         h("div", null, h("b", null, stops === 0 ? T("Le robot fait tout seul") : T("{0} pour toi, le reste tout seul", stopsTxt)),
           h("p", { class: "muted small" }, T("{0}, il sonne quand c'est à toi.", stepRegTxt)))),
       r.hotBlend ? h("p", { class: "note" }, T("Cette recette mixe un contenu chaud : tu l'autoriseras une fois au lancement.")) : null,
+      (() => { const n = toReview(r).length; return n ? h("p", { class: "note" }, n > 1 ? T("{0} réglages importés à vérifier : tu les confirmeras au premier lancement, une fois pour cette recette. ", n) : T("1 réglage importé à vérifier : tu le confirmeras au premier lancement, une fois pour cette recette. "),
+        api.token ? h("button", { class: "link", onclick: async () => { try { await api.post("/api/reviews/forget", { id: r.id }); toast(T("Réglages à revérifier au prochain lancement")); } catch (e) { if (e.auth) pairSheet(); else toast(e.message); } } }, T("Revérifier les réglages")) : null) : null; })(),
       (() => { const iss = Courses.dietIssues(r, S.diet); return iss.length ? h("div", { class: "note warn" },
         h("b", null, T("Ne convient pas à ton régime ({0}) : ", dietLabel())),
         iss.map((x) => { const alts = Guide.subsFor(x.item.orig || x.item.name); return h("span", null, x.item.name + (alts ? T(" → remplace par {0}", alts[0]) : "") + ". "); })) : null; })(),
       (() => { const se = Courses.seasonOf(all); return se.ok ? h("p", { class: "note good" }, T("De saison : {0}.", se.in.map(TL).join(", "))) : se.out.length ? h("p", { class: "note" }, T("Hors saison : {0} (conserve ou surgelé, ça va).", se.out.map(TL).join(", "))) : null; })(),
       r.nutrition && S.settings.nutrition.kcal && !Courses.isBatchKcal(all) ? h("p", { class: "muted small" }, T("Une portion ≈ {0} % de ton objectif du jour ({1} kcal)", Math.round(100 * r.nutrition.kcal / S.settings.nutrition.kcal), S.settings.nutrition.kcal) + (S.settings.nutrition.protein ? T(" et {0} % de tes protéines.", Math.round(100 * r.nutrition.proteines / S.settings.nutrition.protein)) : ".")) : null,
-      String(id).startsWith("user-") ? h("div", { class: "btn-row" }, h("button", { class: "btn ghost", onclick: () => { S.draft = { id, title: rRaw.origTitle || rRaw.title, servings: rRaw.servings, totalMinutes: rRaw.totalMinutes, ingredients: rRaw.ingredients.flatMap((g) => g.items).map((it) => Object.assign({}, it, { name: it.orig || it.name })), steps: rRaw.steps.map((s) => ({ text: s.orig || s.text, machine: s.machine || null })) }; location.hash = "#creer"; } }, T("Modifier")),
+      String(id).startsWith("user-") ? h("div", { class: "btn-row" }, h("button", { class: "btn ghost", onclick: () => { S.draft = { id, title: rRaw.origTitle || rRaw.title, servings: rRaw.servings, totalMinutes: rRaw.totalMinutes, ingredients: rRaw.ingredients.flatMap((g) => g.items).map((it) => Object.assign({}, it, { name: it.orig || it.name })), steps: rRaw.steps.map((s) => ({ text: s.orig || s.text, machine: s.machine || null, needsReview: !!(s.machine && s.needsReview) })) }; location.hash = "#creer"; } }, T("Modifier")),
         h("button", { class: "btn danger", onclick: () => openSheet(h("h2", null, T("Supprimer « {0} » ?", r.title)), h("p", { class: "muted" }, T("La recette sera effacée du robot.")),
           h("button", { class: "btn danger", onclick: async () => { try { await api.post("/api/recipes/delete", { id }); closeSheet(); await loadRecipes(); location.hash = "#recettes"; toast(T("Recette supprimée")); } catch (e) { toast(e.message); } } }, T("Supprimer")),
           h("button", { class: "btn ghost", onclick: closeSheet }, T("Annuler"))) }, T("Supprimer"))) : null,
@@ -1320,6 +1333,10 @@
           h("a", { class: "row", href: "#stats" }, svg(ICON.gauge), h("span", { class: "tx" }, h("b", null, T("Mes statistiques"))), svg(ICON.arrow)),
           h("a", { class: "row", href: "#nettoyage" }, svg(ICON.pot), h("span", { class: "tx" }, h("b", null, T("Nettoyer le robot")), h("span", null, T("pas à pas"))), svg(ICON.arrow)),
           h("a", { class: "row", href: "#journal" }, svg(ICON.steps), h("span", { class: "tx" }, h("b", null, T("Journal du robot")), h("span", null, T("actions, erreurs, export"))), svg(ICON.arrow)),
+          reviewAsked() ? h("button", { class: "row", onclick: () => openSheet(h("h2", null, T("Revérifier tous les réglages ?")),
+            h("p", { class: "muted" }, T("Les réglages importés (recettes Lidl, écrites pour le Monsieur Cuisine Connect) sont vérifiés une fois par recette. Ils seront tous redemandés au prochain lancement.")),
+            h("button", { class: "btn danger", onclick: async () => { try { const res = await api.post("/api/reviews/forget", { all: true }); closeSheet(); toast(res.recipes ? T("Vérifications effacées ({0} recettes)", res.recipes) : T("Aucun réglage vérifié pour l'instant")); } catch (e) { closeSheet(); if (e.auth) pairSheet(); else toast(e.message); } } }, T("Revérifier")),
+            h("button", { class: "btn ghost", onclick: closeSheet }, T("Annuler"))) }, svg(ICON.shield), h("span", { class: "tx" }, h("b", null, T("Revérifier les réglages importés")), h("span", null, T("redemander la vérification au lancement"))), svg(ICON.arrow)) : null,
           h("a", { class: "row", href: "https://github.com/rerem8433/adb_pilot", target: "_blank", rel: "noopener" }, svg(ICON.steps), h("span", { class: "tx" }, h("b", null, T("Gérer le robot depuis un PC")), h("span", null, T("ADB Pilot : installer, nettoyer, sauvegarder (Windows, Linux, macOS, Android)"))), svg(ICON.arrow)))),
       h("section", { class: "set don" }, h("h2", null, T("Soutenir l'appli")),
         h("p", { class: "muted small" }, T("Bae best bae cuisine est gratuite, sans pub. Si elle te rend service, un petit don aide à la faire vivre.")),
@@ -1380,8 +1397,11 @@
     const drawSteps = () => fillEl(stepsBox, ...D.steps.map((s, i) => h("div", { class: "cstep" },
       h("span", { class: "no num" }, i + 1),
       h("div", { class: "cb" }, h("textarea", { rows: 2, id: "c-step-" + i, "aria-label": T("Étape {0}", i + 1), oninput: (e) => (s.text = e.target.value) }, s.text),
-        s.machine ? h("div", { class: "setting" }, settingChips(Object.assign({ speed: 0, tempC: 0, seconds: 0 }, s.machine)), s.machine.program === "manuel" ? machineEditor(s.machine, drawSteps) : null, h("button", { class: "link", onclick: () => { s.machine = null; drawSteps(); } }, T("Retirer le réglage")))
-          : h("button", { class: "link", onclick: () => { s.machine = { program: "manuel", seconds: 60, speed: 3, tempC: 100, reverse: false }; drawSteps(); } }, T("+ Réglage robot (1 min · 100 °C · vitesse 3)"))),
+        s.machine ? h("div", { class: "setting" }, settingChips(Object.assign({ speed: 0, tempC: 0, seconds: 0 }, s.machine)), s.machine.program === "manuel" ? machineEditor(s.machine, drawSteps) : null, h("button", { class: "link", onclick: () => { s.machine = null; s.needsReview = false; s.reviewed = true; drawSteps(); } }, T("Retirer le réglage")))
+          : h("button", { class: "link", onclick: () => { s.machine = { program: "manuel", seconds: 60, speed: 3, tempC: 100, reverse: false }; s.needsReview = false; s.reviewed = true; drawSteps(); } }, T("+ Réglage robot (1 min · 100 °C · vitesse 3)")),
+        // réglage lu automatiquement (import) : reste « à vérifier » jusqu'à une validation explicite (ReviewMarks côté robot)
+        s.machine && s.needsReview ? h("p", { class: "note warn" }, T("Réglage importé : compare-le au texte de l'étape. "),
+          h("button", { class: "link", onclick: () => { s.needsReview = false; s.reviewed = true; drawSteps(); } }, T("J'ai vérifié ce réglage"))) : null),
       h("button", { class: "icon-btn", "aria-label": T("Supprimer l'étape {0}", i + 1), onclick: () => { D.steps.splice(i, 1); drawSteps(); } }, svg(ICON.x)))));
     drawSteps();
     return [
@@ -1395,7 +1415,7 @@
             const res = await api.post("/api/import/cookomix", { url: ckUrl.value });
             const r = res.recipe;
             Object.assign(D, { title: r.title, servings: r.servings || D.servings, totalMinutes: r.totalMinutes || D.totalMinutes,
-              ingredients: r.ingredients.map(parseIngredient), steps: r.steps.map((t) => ({ text: t, machine: parseSetting(t) })), imported: true, source: r.source });
+              ingredients: r.ingredients.map(parseIngredient), steps: r.steps.map((t) => { const m = parseSetting(t); return { text: t, machine: m, needsReview: !!m }; }), imported: true, source: r.source });
             render();
             toast(T("{0} réglage(s) robot reconnu(s). Vérifie les étapes avant d'enregistrer.", D.steps.filter((s) => s.machine).length));
           } catch (err) { if (err.auth) pairSheet(); else toast(err.message || T("Import impossible.")); }
@@ -1403,7 +1423,7 @@
         } }, svg(ICON.plus), T("Importer la recette"))),
       h("section", { class: "set" }, h("h2", null, T("Importer depuis le web")), paste,
         h("button", { class: "btn ghost", onclick: () => { const p = parsePasted(paste.value); if (!p.steps.length && !p.ingredients.length) return toast(T("Rien de reconnu : vérifie le texte collé."));
-          Object.assign(D, { title: p.title || D.title, ingredients: p.ingredients.length ? p.ingredients : D.ingredients, steps: p.steps.length ? p.steps : D.steps, imported: true }); render();
+          Object.assign(D, { title: p.title || D.title, ingredients: p.ingredients.length ? p.ingredients : D.ingredients, steps: p.steps.length ? p.steps.map((s) => Object.assign(s, { needsReview: !!s.machine })) : D.steps, imported: true }); render();
           toast(T("{0} réglage(s) robot reconnu(s). Vérifie et complète les étapes.", p.steps.filter((s) => s.machine).length)); } }, T("Lire la recette collée"))),
       h("section", { class: "set" }, h("h2", null, T("La recette")),
         h("label", { class: "field", for: "c-title" }, h("span", null, T("Titre")), title),
@@ -2320,11 +2340,25 @@
     return out;
   }
 
+  // réglages importés (needsReview) : marqués dans la recette ; le robot retient ceux déjà vérifiés pour cette recette
+  // et, au lancement, renvoie lui-même la liste de ceux qui restent (409 + review) : rien à confirmer s'il n'en reste aucun
+  // le robot dit s'il demande la vérification des réglages importés (éteinte sur un Connect : rien à comparer)
+  function reviewAsked() { return !!(S.robot && S.robot.reviewImported); }
+  function toReview(r) { return reviewAsked() ? r.steps.map((s, i) => ({ s, i })).filter((x) => x.s.machine && x.s.needsReview) : []; }
   function startFlow(r) {
     if (!api.token) return pairSheet(() => startFlow(r));
     const st = S.robot || { machine: {} };
     if (st.run) { toast(T("Une cuisson est déjà en cours.")); location.hash = "#cuisson"; return; }
     const hot = h("input", { type: "checkbox", id: "hot-ok" });
+    let review = null;   // réglages à vérifier, tels que le robot les a listés (avec leur empreinte)
+    const rev = h("input", { type: "checkbox", id: "review-ok" }), reviewBox = h("div", { hidden: true });
+    const showReview = (list) => {
+      review = list; rev.checked = false; reviewBox.hidden = false;
+      reviewBox.replaceChildren(h("div", { class: "note" }, h("b", null, T("Réglages à vérifier")),
+        h("p", { class: "muted small" }, T("Ils ont été lus automatiquement dans la recette importée. Compare-les au texte de chaque étape : le robot les enchaînera seul. Une fois vérifiés, ils ne seront plus redemandés pour cette recette.")),
+        h("ul", null, list.map((x) => h("li", null, h("b", null, T("Étape {0} : ", x.step + 1)), settingChips(x.setting).map((c) => c.textContent).join(" · "), x.text ? h("span", { class: "muted small" }, " — " + Guide.plain(x.text).slice(0, 140)) : null)))),
+        h("label", { class: "toggle", for: "review-ok" }, rev, h("span", null, h("b", null, T("J'ai vérifié ces réglages.")))));
+    };
     const err = h("p", { class: "err", role: "alert", hidden: true });
     const first = r.steps[0];
     const checks = [["Robot prêt", st.machine.ready], ["Bol en place", st.machine.bowl], ["Couvercle fermé", !st.machine.lidOpen]];
@@ -2336,11 +2370,20 @@
         : T("Le robot sonne puis démarre 5 secondes après. Tu peux annuler pendant le décompte.")),
       h("p", { class: "muted small" }, T("Tu suis tout depuis ce téléphone : il sonne à chaque arrêt.")),
       r.hotBlend ? h("label", { class: "toggle", for: "hot-ok" }, hot, h("span", null, h("b", null, T("J'autorise le mixage chaud. ")), h("span", { class: "muted" }, T("La recette mixe un contenu à plus de 60 °C. La vitesse montera progressivement, gobelet en place.")))) : null,
+      reviewBox,
       err,
       h("button", { class: "btn primary big", onclick: async () => {
+        if (review && !rev.checked) { err.textContent = T("Vérifie les réglages importés, puis coche la case."); err.hidden = false; return; }
         if (r.hotBlend && !hot.checked) { err.textContent = T("Coche l'autorisation de mixage chaud pour lancer cette recette."); err.hidden = false; return; }
-        try { await api.post("/api/cook", { id: r.id, hotBlendOk: !!(r.hotBlend && hot.checked), scale: factorOf(r) }); closeSheet(); await poll(); location.hash = "#cuisson"; }
-        catch (e) { if (e.auth) { closeSheet(); pairSheet(() => startFlow(r)); } else { err.textContent = e.message; err.hidden = false; } }
+        const body = { id: r.id, hotBlendOk: !!(r.hotBlend && hot.checked), scale: factorOf(r) };
+        if (review) Object.assign(body, { reviewOk: true, reviewed: review.map((x) => x.print) });
+        try { await api.post("/api/cook", body); closeSheet(); await poll(); location.hash = "#cuisson"; }
+        catch (e) {
+          if (e.auth) { closeSheet(); pairSheet(() => startFlow(r)); return; }
+          // le robot liste les réglages encore à vérifier (premier lancement, ou réglage changé par la synchro)
+          if (e.data && Array.isArray(e.data.review) && e.data.review.length) { showReview(e.data.review); err.textContent = T("Vérifie ces réglages importés, coche la case, puis relance."); err.hidden = false; return; }
+          err.textContent = e.message; err.hidden = false;
+        }
       } }, svg(ICON.play), T("Lancer")),
       h("button", { class: "btn ghost", onclick: closeSheet }, T("Annuler")));
   }

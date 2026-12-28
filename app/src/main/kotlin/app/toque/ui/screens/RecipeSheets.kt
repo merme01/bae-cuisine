@@ -8,6 +8,8 @@ import app.toque.core.cook.StepAnalysis
 import app.toque.core.i18n.I18n
 import app.toque.core.i18n.tr
 import app.toque.core.recipes.Recipe
+import app.toque.core.recipes.Step
+import app.toque.core.recipes.ToCheck
 import app.toque.ui.Icon
 import app.toque.ui.KnobNav
 import app.toque.ui.MainActivity
@@ -133,6 +135,35 @@ object RecipeSheets {
         if (list.size > 2) card.addView(Ui.scroll(a, col), LinearLayout.LayoutParams(Ui.MATCH, Ui.u(330))) else card.addView(col)
         card.addView(Ui.button(a, tr("Fermer"), Ui.Style.GHOST, height = 52) { a.closeOverlay() }, Ui.lp(Ui.MATCH, Ui.WRAP, t = 14))
         a.showOverlay(card, 700)
+    }
+
+    /**
+     * Réglages importés pas encore vérifiés pour cette recette ([ReviewBook.pending]) avant une cuisson enchaînée : tous
+     * sont montrés, avec le texte de leur étape ; [onYes] reçoit leurs empreintes seulement après « J'ai vérifié les
+     * réglages » (CookEngine refuse sinon, puis les retient : ils ne seront plus redemandés pour cette recette).
+     */
+    fun reviewSettings(a: MainActivity, marked: List<ToCheck>, onYes: (List<String>) -> Unit) {
+        if (marked.isEmpty()) { onYes(emptyList()); return }
+        val card = Ui.card(a, 26f, Ui.SURFACE2)
+        card.setPadding(Ui.u(28), Ui.u(22), Ui.u(28), Ui.u(20))
+        card.addView(Parts.title(a, tr("Réglages à vérifier"), 30f))
+        card.addView(Ui.text(a, tr("Ces réglages ont été lus automatiquement dans la recette importée. Compare-les au texte de chaque étape avant de lancer : le robot les enchaînera seul."), 17f, Ui.TEXT2)
+            .apply { setLineSpacing(0f, 1.15f) }, Ui.lp(t = 6, b = 10))
+        val col = Ui.vertical(a)
+        for (s in marked) {
+            val box = Ui.vertical(a)
+            box.background = Ui.round(Ui.SURFACE3, 16f)
+            box.setPadding(Ui.u(16), Ui.u(10), Ui.u(16), Ui.u(10))
+            box.addView(Ui.text(a, tr("Étape %d · %s", s.index + 1, s.machine.summary), 18f, Ui.ACCENT, Ui.MEDIUM))
+            if (!Step(s.text, s.machine).settingOnly) box.addView(Ui.ellipsize(Ui.text(a, s.text, 16f, Ui.TEXT2), 3), Ui.lp(t = 2))
+            col.addView(box, Ui.lp(Ui.MATCH, Ui.WRAP, b = 8))
+        }
+        card.addView(Ui.scroll(a, col), LinearLayout.LayoutParams(Ui.MATCH, Ui.u(if (marked.size > 2) 300 else 200)))
+        val row = Ui.horizontal(a)
+        row.addView(Ui.button(a, tr("Annuler"), Ui.Style.GHOST, height = 58) { a.closeOverlay() }, LinearLayout.LayoutParams(0, Ui.WRAP, 1f).apply { rightMargin = Ui.u(12) })
+        row.addView(Ui.button(a, tr("J'ai vérifié les réglages"), Ui.Style.PRIMARY, Icon.Kind.CHECK, height = 58) { a.closeOverlay(); onYes(marked.map { it.print }) }, LinearLayout.LayoutParams(0, Ui.WRAP, 1.3f))
+        card.addView(row, Ui.lp(Ui.MATCH, Ui.WRAP, t = 12))
+        a.showOverlay(card, 720, dismissOnScrim = false)
     }
 
     /** « Remplacer la crème par… » depuis la liste des ingrédients. */
