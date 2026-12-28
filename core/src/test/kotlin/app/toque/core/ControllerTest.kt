@@ -776,7 +776,10 @@ class ControllerTest {
         assertEquals(0, b.c.snapshot().weightG)
         b.c.tare()                              // « Zéro » sur un bol vide : rien à cacher
         b.step(1_000)
-        b.grossWeightG = 0                      // la base honore
+        // La tare n'est plus envoyée à une base qui pèse brut (zéro logiciel) : le brut ne bouge pas. Une
+        // carte qui déplacerait d'elle-même son zéro (brut à 0 pour une référence de 2 150 g) donnerait un net
+        // franchement négatif, que la règle ne prend plus pour un bol vide : cf.
+        // `smartANegativeNetIsNotAnEmptyBowl` (MAC-N1).
         b.step(5_000)
         val hot = Programs.manual(1, 13, Direction.CLOCKWISE, 60_000, hotBlendConfirmed = true)
         assertTrue(b.c.startJob(hot).has(SafetyPolicy.DRY_HEAT))
@@ -2654,5 +2657,47 @@ class ControllerTest {
         b.step(1_500)
         assertFalse("la tare a été tranchée", b.c.snapshot().tareWaiting)
         assertEquals("zéro veut dire zéro, là aussi", 0, b.c.snapshot().weightG)
+    }
+
+    // ------------------------------------------------ audit du 28/12 : moteur et sécurité de cuisson
+
+    /**
+     * **MAC-N1 : un net franchement négatif n'est pas un bol vide.** Il contredit la mesure : la référence
+     * de bol vide ne vaut plus (tare déplacée par l'appli d'origine, bruit de la balance). Le prendre pour
+     * « vide » refusait toute chauffe sans échappatoire ; on le traite en inconnu, et on le dit.
+     */
+    @Test fun smartANegativeNetIsNotAnEmptyBowl() {
+        val b = SmartBench().calibrated(2_000)
+        b.grossWeightG = 1_500           // 500 g sous la référence : impossible pour un vrai bol vide
+        b.step(2_000)
+        val s = b.c.snapshot()
+        assertTrue("la référence est déclarée douteuse", s.scaleReferenceDoubtful)
+        assertNull("le net ne sert plus à la règle de chauffe à vide", s.netLoadG)
+        val v = b.c.startJob(Programs.manual(1, 13, Direction.CLOCKWISE, 60_000))
+        assertFalse("aucun refus de chauffe à vide sur une référence fausse : ${v.message}", v.has(SafetyPolicy.DRY_HEAT))
+        assertTrue(v.message, v.ok)
+    }
+
+    /** Contre-épreuve : un net nul reste un bol vide, et la référence n'est pas douteuse. */
+    @Test fun smartAZeroNetIsStillAnEmptyBowl() {
+        val b = SmartBench().calibrated(2_000)
+        b.step(2_000)
+        assertFalse(b.c.snapshot().scaleReferenceDoubtful)
+        val v = b.c.startJob(Programs.manual(1, 13, Direction.CLOCKWISE, 60_000))
+        assertTrue(v.message, v.has(SafetyPolicy.DRY_HEAT))
+    }
+
+    /**
+     * La tolérance de la balance et les écarts de matériel ne sont pas un doute : −10 g ou −50 g restent un
+     * bol vide. Le doute commence sous `Limits.DOUBTFUL_REFERENCE_G`.
+     */
+    @Test fun aSlightlyNegativeNetIsStillEmpty() {
+        assertTrue(LoadState.net(-10).verifiedEmpty)
+        assertFalse(LoadState.net(-10).referenceDoubtful)
+        assertTrue("écart de matériel (bouchon retiré) : toujours vide", LoadState.net(-50).verifiedEmpty)
+        assertFalse(LoadState.net(-50).referenceDoubtful)
+        assertFalse(LoadState.net(-300).verifiedEmpty)
+        assertTrue(LoadState.net(-300).referenceDoubtful)
+        assertFalse(LoadState.UNKNOWN.referenceDoubtful)
     }
 }

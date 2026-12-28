@@ -117,6 +117,18 @@ object Limits {
      */
     const val EMPTY_BOWL_G = 15
     /**
+     * Net négatif au-delà duquel la **référence de bol vide** est contredite ([LoadState.referenceDoubtful]),
+     * en grammes : sous −150 g, le chiffre n'est plus un bol vide mais une référence qui ne vaut plus.
+     *
+     * Pas −[EMPTY_BOWL_G] : un bol vide couvert se lit légitimement en négatif de quelques dizaines de
+     * grammes — bouchon retiré (30 à 35 g), couvercle déverrouillé (15 g), relevés le 24/12 — et ces écarts
+     * de matériel ne doivent pas faire taire la garde de chauffe à vide (`smartTheCapAndTheLockCannotFlipTheVerdict`).
+     * 150 g, le seuil de charge de la route distante ([MIN_HEAT_LOAD_G]), est très au-dessus de ces écarts
+     * et très au-dessous des dérives qui motivent la règle (tare de l'appli d'origine sur un bol plein,
+     * bruit mesuré à 345 g d'une trame à l'autre sur le Smart). Choix de conception, pas une mesure.
+     */
+    const val DOUBTFUL_REFERENCE_G = 150
+    /**
      * Température de départ la plus basse retenue pour borner une chauffe ([SafetyPolicy.muteProbeBudgetMs]).
      *
      * 0 °C, c'est-à-dire **la plus pessimiste possible pour de l'eau liquide** : rien n'est supposé de
@@ -190,8 +202,23 @@ data class ProbeHeatModel(
  * que les dégâts diffèrent.
  */
 data class LoadState(val netWeightG: Int? = null) {
-    /** Bol dont on sait — mesure à l'appui — qu'il n'a pas de quoi absorber une chauffe. */
-    val verifiedEmpty: Boolean get() = netWeightG != null && netWeightG <= Limits.EMPTY_BOWL_G
+    /**
+     * Bol dont on sait — mesure à l'appui — qu'il n'a pas de quoi absorber une chauffe : un net au plus de
+     * [Limits.EMPTY_BOWL_G], et pas sous [Limits.DOUBTFUL_REFERENCE_G] en négatif.
+     *
+     * **Un net franchement négatif n'en est pas un** (MAC-N1, audit du 28/12). Un contenu ne pèse pas moins
+     * que rien : −300 g ne disent pas « bol vide », ils disent que la référence de bol vide ne vaut plus —
+     * zéro de la carte déplacé par l'appli d'origine ou par un « Zéro », bruit de la balance (345 g mesurés
+     * d'une trame à l'autre sur le Smart). Le prendre pour du vide refusait toute chauffe, sans confirmation
+     * possible, à un bol plein ; c'est [referenceDoubtful], et la règle se tait comme devant tout poids inconnu.
+     */
+    val verifiedEmpty: Boolean get() = netWeightG != null && netWeightG in -Limits.DOUBTFUL_REFERENCE_G..Limits.EMPTY_BOWL_G
+
+    /**
+     * Le net contredit la mesure : franchement négatif, il prouve que la référence de bol vide est fausse.
+     * À dire à la personne (repeser le bol vide), jamais à prendre pour un bol vide.
+     */
+    val referenceDoubtful: Boolean get() = netWeightG != null && netWeightG < -Limits.DOUBTFUL_REFERENCE_G
 
     companion object {
         /** Poids net non connu : la règle se tait (cf. KDoc de la classe). */

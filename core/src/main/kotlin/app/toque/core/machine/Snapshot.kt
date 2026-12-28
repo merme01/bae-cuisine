@@ -117,6 +117,15 @@ data class Snapshot(
      * Faux sur une base qui pèse net, où le net est le brut et où il n'y a rien à peser.
      */
     val emptyBowlRefsMissing: Boolean = false,
+    /**
+     * **Référence de balance douteuse** : le net du moment est franchement négatif, ce qu'aucun contenu ne
+     * peut faire (MAC-N1, `LoadState.referenceDoubtful`). La référence de bol vide ne vaut plus — zéro de la
+     * carte déplacé par l'appli d'origine ou par un « Zéro », balance qui divague — et le poids est alors
+     * **inconnu** pour la règle de chauffe à vide ([netLoadG] `null`), jamais « bol vide ».
+     *
+     * De quoi proposer de repeser le bol vide (Robot › Entretien) ; aucune règle ne s'y appuie pour autoriser.
+     */
+    val scaleReferenceDoubtful: Boolean = false,
     val scaleStable: Boolean = false,
     val scaleState: String = "",
     val lidOpen: Boolean = false,
@@ -225,7 +234,7 @@ data class Snapshot(
         "rawScaleG" to rawScaleG, "tareWaiting" to tareWaiting, "emptyBowlG" to emptyBowlG,
         "emptyBowlCoveredG" to emptyBowlCoveredG,
         "emptyBowlRefsMeasured" to emptyBowlRefsMeasured, "emptyBowlRefsMissing" to emptyBowlRefsMissing,
-        "scaleStable" to scaleStable,
+        "scaleReferenceDoubtful" to scaleReferenceDoubtful, "scaleStable" to scaleStable,
         "scaleState" to scaleState, "lidOpen" to lidOpen, "bowlDetected" to bowlDetected,
         "motorOn" to motorOn, "heaterOn" to heaterOn, "boardErrorCode" to boardErrorCode,
         "firmware" to firmware, "rxHex" to rxHex, "jobActive" to jobActive, "jobKind" to jobKind,
@@ -269,6 +278,7 @@ data class Snapshot(
                 // prévenir le propriétaire.
                 emptyBowlRefsMeasured = b("emptyBowlRefsMeasured"),
                 emptyBowlRefsMissing = b("emptyBowlRefsMissing"),
+                scaleReferenceDoubtful = b("scaleReferenceDoubtful"),
                 scaleStable = b("scaleStable"),
                 scaleState = s("scaleState"), lidOpen = b("lidOpen"), bowlDetected = b("bowlDetected"),
                 motorOn = b("motorOn"), heaterOn = b("heaterOn"), boardErrorCode = i("boardErrorCode"),

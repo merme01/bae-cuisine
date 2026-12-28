@@ -703,7 +703,21 @@ class MachineController(
         // Moins de trois trames : aucune médiane, donc aucune mesure à juger (cf. [weightRing]).
         if (!weightSampled) return LoadState.UNKNOWN
         if (referenceG() == null) return LoadState.UNKNOWN
-        return LoadState.net(netWeight(t))
+        val net = LoadState.net(netWeight(t))
+        // Net franchement négatif : la référence ne vaut plus, le chiffre n'est pas un poids (MAC-N1). Il
+        // ne sert à aucune règle ; [scaleReferenceDoubtful] le dit à la personne.
+        return if (net.referenceDoubtful) LoadState.UNKNOWN else net
+    }
+
+    /**
+     * La référence de bol vide est-elle contredite par la lecture du moment ? Un net franchement négatif
+     * (cf. [LoadState.referenceDoubtful]) : la carte a changé de zéro depuis la pesée, ou la balance
+     * divague. De quoi proposer de repeser le bol vide ; aucune règle ne s'y appuie pour *autoriser*.
+     */
+    private fun scaleReferenceDoubtful(): Boolean {
+        val t = latest ?: return false
+        if (t.androidScaleState != "normal" || !weightSampled || referenceG() == null) return false
+        return LoadState.net(netWeight(t)).referenceDoubtful
     }
 
     /**
@@ -1559,6 +1573,7 @@ class MachineController(
             // ensemble et qu'une référence rendue nulle un jour sur une telle base n'allume pas un rappel.
             emptyBowlRefsMeasured = codec.scaleIsGross && bothMeasured(),
             emptyBowlRefsMissing = codec.scaleIsGross && !bothMeasured(),
+            scaleReferenceDoubtful = scaleReferenceDoubtful(),
             scaleStable = t?.scaleStable ?: false,
             scaleState = t?.androidScaleState ?: "",
             lidOpen = t?.lidOpen ?: false,
