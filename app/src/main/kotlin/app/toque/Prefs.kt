@@ -260,6 +260,16 @@ class Prefs(context: Context) {
             p.edit().putLong("lastCrashMs", v).commit()
         }
 
+    /**
+     * Instant du démarrage du robot lors du dernier essai de recompilation native
+     * (`app.toque.update.DexCheck`), 0 si jamais. Tient l'« un seul essai par démarrage ».
+     */
+    var dexCheckBootMs: Long
+        get() = p.getLong("dexCheckBootMs", 0)
+        set(v) {
+            p.edit().putLong("dexCheckBootMs", v).commit()
+        }
+
     var welcomeDone: Boolean
         get() = p.getBoolean("welcomeDone", false)
         set(v) {

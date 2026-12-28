@@ -58,6 +58,9 @@ class ToqueApp : Application() {
         try { app.toque.update.RobotUpdateHost(this).clear() } catch (e: Throwable) { log.write("maj", "dossier d'envoi : $e") }
         // serveur de l'appli téléphone (Réglages › Appli téléphone) : une erreur ne doit jamais empêcher l'interface de démarrer
         try { WebControl.apply(this) } catch (e: Throwable) { log.error("web", "démarrage impossible : $e") }
+        // Compilation native : sous le filtre `quicken` d'Android 8.1, n'importe quelle constante de texte
+        // peut se lire `null` sur ce robot (cf. app.toque.core.update.DexFilter). Sans effet sur le Connect.
+        app.toque.update.DexCheck.start(this)
         app.toque.recipes.VendorGuard.start(this)
         try { led.start() } catch (e: Throwable) { log.write("anneau", "$e") }
         // bae-root.sh à jour sur le robot (root dès le démarrage, ouverture après un « forcer l'arrêt ») : une mise à jour

@@ -142,7 +142,7 @@ class Updater(private val context: Context) {
         log.write("maj", "installation (root) depuis $dir")
         // Lancée en arrière-plan : Android arrête Toque pendant l'installation, puis `am start` le relance.
         val launch = "am start -n ${context.packageName}/${MainActivity::class.java.name}"
-        RootShell.run(RootInstall.start(dir, launch), 10_000)
+        RootShell.run(RootInstall.start(dir, launch, context.packageName), 10_000)
         val ended = watch(dir, 180_000)
             ?: run {
                 log.write("maj", "pas de réponse de pm en 180 s : arrêt de pm")
