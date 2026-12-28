@@ -209,6 +209,16 @@ data class LoadState(val netWeightG: Int? = null) {
  * « froid » : [mayBeHot] porte alors la présomption, armée par le contrôleur dès qu'une chauffe a
  * eu lieu. Une mesure positive, elle, reste vraie sur les deux bases (la base sous-estime, elle ne
  * surestime pas) : elle sert donc toujours.
+ *
+ * **Une mesure *sous* 60 °C ne prouve rien sur une telle base, et [measured] ne doit jamais y être
+ * employée.** Relevé sur le Smart du propriétaire le 28/12 : la même eau à 55 °C, à trois minutes
+ * d'écart, se lit 37 °C pendant une cuisson dont la consigne est 37 et 55 °C pendant une cuisson à 90 —
+ * la mesure plafonne à la consigne. Elle retombe à 0 au retrait du bol (55 → 0 dans la même trame), à
+ * l'extinction, et 28 secondes après la fin d'une cuisson à basse consigne, bol non touché. Un zéro veut
+ * donc dire « je ne sais pas » aussi bien que « froid » — c'est tout l'objet de [mayBeHot], et la raison
+ * pour laquelle la présomption ne se lève que sur déclaration de la personne
+ * (`MachineController.declareContentsNotHot`). L'appli d'origine, elle, accorde le Turbo dès que la
+ * lecture est sous 60 : elle prend ce zéro pour du froid.
  */
 data class HeatState(
     /** Température mesurée par la base, ou `null` quand on n'a aucun échantillon. */
