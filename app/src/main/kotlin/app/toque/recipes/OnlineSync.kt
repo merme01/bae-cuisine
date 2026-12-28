@@ -12,6 +12,8 @@ import app.toque.core.json.obj
 import app.toque.core.json.str
 import app.toque.core.recipes.McOnline
 import app.toque.core.recipes.Recipe
+import app.toque.core.recipes.SyncClock
+import app.toque.core.recipes.SyncGuard
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -269,7 +271,11 @@ class OnlineSync(private val context: Context, private val prefs: Prefs, private
 
     private fun finish(r: LidlSync.Report): LidlSync.Report {
         val stamp = SimpleDateFormat(tr("dd/MM à HH:mm"), I18n.locale).format(Date())
-        prefs.lastSyncMs = System.currentTimeMillis()
+        // Seule une synchro complète arme l'horloge des six heures : sans cette condition, un échec
+        // qui passe par ici ferait refuser toute reprise des six heures suivantes. Le pourquoi est
+        // dans [SyncClock.stampAfter].
+        SyncClock.stampAfter(r.ok, System.currentTimeMillis())?.let { prefs.lastSyncMs = it }
+        // Le résultat, lui, s'écrit toujours : le propriétaire doit voir qu'une tentative a échoué.
         prefs.lastSyncResult = "$stamp : ${r.message}"
         log.write("synchro", r.message)
         return r
@@ -285,6 +291,9 @@ class OnlineSync(private val context: Context, private val prefs: Prefs, private
     companion object {
         private const val MAX_WIDTH = 800
         private val running = AtomicBoolean(false)
+
+        /** Une synchro est-elle en cours ? Lu par le travail de nuit, qui doit revenir, pas abandonner. */
+        fun busy(): Boolean = running.get()
         private val baeRunning = AtomicBoolean(false)
     }
 }

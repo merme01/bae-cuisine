@@ -52,10 +52,21 @@
             android:process=":machine"
             android:stopWithTask="false" />
 
+        <!-- Synchro nocturne sur Android 6 (Connect) : service d'arrière-plan ordinaire. -->
         <service
             android:name=".recipes.SyncService"
             android:exported="false" />
 
+        <!-- La même synchro sur Android 8 et plus (Smart), où un service ne peut plus être démarré
+             depuis l'alarme de 3 h 30 : JobScheduler, qui n'exige aucune notification permanente. -->
+        <service
+            android:name=".recipes.SyncJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <!-- Démarré par MainActivity, donc toujours au premier plan : `startService` y reste légal
+             sur Android 8, et en faire un service de premier plan ajouterait une notification
+             permanente pour un simple bouton flottant. -->
         <service
             android:name=".ui.ReturnBubble"
             android:exported="false" />

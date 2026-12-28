@@ -20,6 +20,7 @@ import app.toque.core.machine.LinkState
 import app.toque.core.machine.MachineEvent
 import app.toque.core.machine.Snapshot
 import app.toque.core.machine.Verdict
+import app.toque.startForegroundServiceSafely
 
 /** Côté interface : liaison avec [MachineService]. Tous les rappels arrivent sur le fil principal. */
 class MachineClient(private val context: Context) {
@@ -69,8 +70,14 @@ class MachineClient(private val context: Context) {
 
     fun connect() {
         if (bound) return
+        // `startService` depuis un processus en arrière-plan : interdit depuis Android 8. Le
+        // serveur web de l'appli téléphone appelle connect() sans aucune activité à l'écran, et
+        // l'exception y faisait échouer le démarrage du serveur (journal du 24/12, 19 h 31 min 22).
+        // [MachineService] se met lui-même au premier plan dès son onCreate : le nommer tel quel
+        // au système ne coûte aucune notification supplémentaire — et c'est le seul service dont
+        // ce soit vrai, d'où l'intention écrite juste au-dessus de l'appel.
         val intent = Intent(context, MachineService::class.java)
-        context.startService(intent)
+        context.startForegroundServiceSafely(intent)
         bound = context.bindService(intent, connection, Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT)
     }
 
