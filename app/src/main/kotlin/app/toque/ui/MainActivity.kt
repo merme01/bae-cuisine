@@ -198,6 +198,9 @@ class MainActivity : Activity() {
         immersive()
         prefs.returnBubble = false
         ReturnBubble.stop(this)
+        // Bae a affiché son écran : le filet anti-enfermement (bae-home.sh) n'a pas à rendre l'accueil
+        // à l'appli d'origine. C'est la seule preuve qu'il accepte, et elle ne vaut que depuis l'écran.
+        HomeScreenSetting.markAlive(this)
         if (prefs.vendorSession) endVendorSession()
     }
 

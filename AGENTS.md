@@ -166,6 +166,9 @@ operation in the window — with a computer-use tool, or by guiding the person:
 | Bae shows "Base absente" / no motor link | Magisk busybox missing | `install` again (it runs `tools/robot/setup-root.sh`) |
 | Stuck in the stock app (no Home/Back buttons on this robot) | Normal | Floating **Back to Bae** button, or `adb shell am start -n app.toque/.ui.MainActivity` |
 | `Bae s'est vu refuser les droits` toasts | Magisk policy | `install` again (it allows Bae in Magisk's database) |
+| The robot asks "which home app?" at every restart | Bae also declares `category.HOME`, and no home app is chosen | `adb shell "su -c 'cmd package set-home-activity <stock package>'"`, then choose the startup from Bae › Settings › Advanced › Startup |
+| Nothing but Bae after a restart, no way off the screen, and Bae never came up | Bae was made the home app and does not start | It gives itself up: `/data/adb/service.d/bae-home.sh` hands the home back to the stock app two minutes after a boot in which Bae neither wrote its token nor was the activity on screen |
+| Bae is **on screen but unresponsive** (frozen), no way off it | Same home app, but Android answers that Bae *is* the resumed activity | **The net deliberately does not rescue this one**: that same check is what tells a slow start-up from a broken one. Only the adb way out works: `adb connect <IP>:5555` then `adb shell "su -c 'cmd package set-home-activity <stock package>'"`, `adb reboot` |
 
 ## Undo
 

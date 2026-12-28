@@ -25,10 +25,19 @@ Write-Host "Installing Bae..."
 # Android 6's adbd serves a single Wi-Fi client: adbd-veilleur.sh restarts it when a vanished client blocks it.
 & $adb push tools\robot\adbd-veilleur.sh /data/local/tmp/adbd-veilleur.sh | Out-Null
 & $adb shell "su -c 'cp /data/local/tmp/adbd-veilleur.sh /data/adb/service.d/adbd-veilleur.sh && chmod 755 /data/adb/service.d/adbd-veilleur.sh'" | Out-Host
+# Home screen. Installing Bae adds a second app declaring category.HOME, so the robot would stop at
+# boot on the "which home app?" chooser. This script does NOT make Bae the home app: a home app that
+# has never once started is how a robot with no Home, Back or Recents button becomes unusable. It
+# only makes sure the robot still boots the way it did before, on the stock app; Bae is offered as
+# the home app from inside Bae, in Settings > Advanced > Startup, once it has actually run.
+& $adb push tools\robot\set-home.sh /data/local/tmp/bae-set-home.sh | Out-Null
+$homeApp = & $adb shell "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME"
+if ($homeApp -match "ResolverActivity") { Write-Host (& $adb shell "su -c 'sh /data/local/tmp/bae-set-home.sh de.silpion.mc2'") }
 & $adb shell am start -n app.toque/.ui.MainActivity | Out-Null
 Write-Host ""
 Write-Host "Bae is running. On the robot:"
 Write-Host "  1. Settings > Machine > Real machine > Apply (first test: EMPTY bowl)."
-Write-Host "  2. Bae now opens by itself when the robot starts (the robot has no Home button)."
+Write-Host "  2. Settings > Advanced > Startup: 'Open Bae when the robot starts' (do this once Bae works)."
 Write-Host "  3. Settings > Lidl recipes > Sync."
+Write-Host "Android settings stay two taps away: Settings > Android."
 Write-Host "To undo everything: tools\restore-robot.ps1"
