@@ -71,11 +71,18 @@ LOG=/data/local/tmp/bae-home.log
 rm -f "\$ALIVE"
 while [ "\$(getprop sys.boot_completed)" != "1" ]; do sleep 1; done
 # ADB over Wi-Fi is the only way back into a robot stuck on a full-screen app: make sure it is up
-# before leaving Bae in charge of the screen.
+# before leaving Bae in charge of the screen. ONLY when adbd asks every new computer to be authorized
+# on the robot's screen (ro.adb.secure=1):
+# otherwise any device of the home network would get a root shell. Not secure: left as it is (the
+# net still hands the home back by itself; the cable stays the way in).
 if [ "\$(getprop service.adb.tcp.port)" != "5555" ]; then
-  setprop service.adb.tcp.port 5555
-  stop adbd; start adbd
-  echo "\$(date): adb over Wi-Fi re-enabled on 5555" >> "\$LOG"
+  if [ "\$(getprop ro.adb.secure)" = "1" ]; then
+    setprop service.adb.tcp.port 5555
+    stop adbd; start adbd
+    echo "\$(date): adb over Wi-Fi re-enabled on 5555" >> "\$LOG"
+  else
+    echo "\$(date): ro.adb.secure is not 1: adb over Wi-Fi NOT enabled" >> "\$LOG"
+  fi
 fi
 i=0
 while [ \$i -lt 24 ]; do
