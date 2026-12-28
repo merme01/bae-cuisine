@@ -29,9 +29,13 @@ class UserStore(private val file: File?, private val asyncWrites: Boolean = fals
         private set
 
     init {
+        // illisible : mis de côté par SafeFile (rien n'est écrasé), puis version précédente ou valeurs par défaut
+        val loaded = if (file == null) null else app.toque.core.io.SafeFile.read(file) { b ->
+            Json.parse(String(b, Charsets.UTF_8)) as? Map<*, *> ?: throw IllegalArgumentException("pas un objet JSON")
+        }
         try {
-            val m = if (file != null) app.toque.core.io.SafeFile.read(file) { Json.parse(it).obj() } else null
-            if (m != null) {
+            if (loaded is app.toque.core.io.SafeFile.Loaded.Ok) {
+                val m = loaded.value.obj()
                 for ((id, n) in m["notes"].obj()) {
                     val o = n.obj()
                     notes[id] = linkedMapOf("rating" to ((o["rating"] as? Number)?.toInt() ?: 0), "note" to (o["note"] as? String ?: ""),
@@ -45,9 +49,12 @@ class UserStore(private val file: File?, private val asyncWrites: Boolean = fals
                 for (e in history) if (e["end"] == null) { e["end"] = e["start"]; e["outcome"] = "interrompue" }
                 for (r in m["reminders"].list().take(MAX_REMINDERS)) (r as? Map<*, *>)?.let { reminders += LinkedHashMap(it.obj()) }
             }
-        } catch (_: Throwable) {
-            // illisible, sauvegarde comprise : valeurs par défaut ; le fichier abîmé a été mis de côté (.abime-…), pas écrasé
+        } catch (_: Exception) {
+            // contenu inattendu : ce qui a été lu est gardé, le reste reprend les valeurs par défaut
         }
+        // version précédente relue (ou défauts) : rev ne doit pas revenir à une valeur que les téléphones ont déjà vue
+        if (loaded is app.toque.core.io.SafeFile.Loaded.Broken || (loaded is app.toque.core.io.SafeFile.Loaded.Ok && loaded.fromBackup))
+            rev = maxOf(rev + 1000, System.currentTimeMillis() / 1000)
     }
 
     private fun defaults(): MutableMap<String, Any?> = linkedMapOf(
@@ -72,7 +79,7 @@ class UserStore(private val file: File?, private val asyncWrites: Boolean = fals
 
     private fun writeFile(f: File, text: String) {
         try {
-            app.toque.core.io.SafeFile.write(f, text)
+            app.toque.core.io.SafeFile.writeText(f, text)
         } catch (_: Throwable) {
         }
     }
