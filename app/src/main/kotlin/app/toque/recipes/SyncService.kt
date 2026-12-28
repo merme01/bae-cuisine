@@ -17,12 +17,14 @@ import android.os.PowerManager
 import android.os.SystemClock
 import app.toque.Logbook
 import app.toque.Prefs
+import app.toque.TimeSync
 import app.toque.ToqueApp
 import app.toque.core.Startup
 import app.toque.core.recipes.SyncClock
 import app.toque.machine.MachineService
 import app.toque.startForegroundServiceSafely
 import app.toque.ui.MainActivity
+import app.toque.web.WebControl
 import java.io.PrintWriter
 import java.io.StringWriter
 import java.util.Calendar
@@ -58,6 +60,12 @@ class SyncService : IntentService("toque-synchro") {
             val app = ToqueApp.of(c)
             val due = SyncClock.due(app.prefs.autoSync, OnlineSync.busy(), app.prefs.lastSyncMs, System.currentTimeMillis())
             if (due != SyncClock.Due.RUN) return due
+            // APP-M1 : jamais un quart d'heure de synchro (processeur, Wi-Fi, écritures) pendant une cuisson.
+            if (cooking(app)) {
+                postpone(c)
+                app.log.write("synchro", "synchro nocturne repoussée de 30 min : cuisson en cours")
+                return SyncClock.Due.SKIP
+            }
             val cpu = (c.getSystemService(Context.POWER_SERVICE) as PowerManager)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "bae:synchro").apply { setReferenceCounted(false) }
             val wifi = (c.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager)
@@ -73,7 +81,28 @@ class SyncService : IntentService("toque-synchro") {
             return due
         }
 
+        /** Programme ou recette guidée en cours (le moteur tourne, ou une recette attend un geste). */
+        private fun cooking(app: ToqueApp): Boolean {
+            val busy = try { app.machine.snapshot.busy } catch (_: Throwable) { false }
+            val phase = try { WebControl.phase() } catch (_: Throwable) { "" }
+            return busy || (phase.isNotEmpty() && phase != "done")
+        }
+
+        /** Un seul nouvel essai, 30 min plus tard (l'alarme quotidienne reste en place). */
+        private fun postpone(c: Context) {
+            val am = c.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+            val pi = PendingIntent.getBroadcast(c, 1, Intent(c, SyncAlarm::class.java), PendingIntent.FLAG_UPDATE_CURRENT)
+            am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + 30 * 60_000L, pi)
+        }
+
+        /**
+         * Alarme quotidienne de 3 h 30. APP-M1 : au démarrage du robot l'horloge peut encore être en
+         * 1970 ; 3 h 30 calculé ce jour-là est « passé » dès la mise à l'heure, et l'alarme partait
+         * aussitôt (synchro au démarrage, parfois pendant une cuisson). Sur une horloge pas crédible on
+         * ne programme rien : `TimeSync` rappelle cette fonction une fois l'heure réglée.
+         */
         fun schedule(c: Context) {
+            if (System.currentTimeMillis() < TimeSync.MIN_PLAUSIBLE_MS) return
             val am = c.getSystemService(Context.ALARM_SERVICE) as AlarmManager
             val pi = PendingIntent.getBroadcast(c, 0, Intent(c, SyncAlarm::class.java), PendingIntent.FLAG_UPDATE_CURRENT)
             val cal = Calendar.getInstance().apply {
@@ -176,6 +205,10 @@ class SyncJob : JobService() {
 
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(c: Context, intent: Intent) {
+        // APP-B5 : le receveur est exporté (il doit recevoir BOOT_COMPLETED), donc joignable par une
+        // intention explicite de n'importe quelle appli. BOOT_COMPLETED est une diffusion protégée :
+        // seul le système peut l'envoyer. Toute autre action est ignorée.
+        if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
         // Trois étapes indépendantes : aucune ne doit emporter les autres. C'est le cœur du défaut
         // corrigé ici — l'exception levée par la deuxième faisait sauter le receveur entier, donc
         // l'ouverture automatique de Bae, qui n'a jamais pu fonctionner sur le Smart.

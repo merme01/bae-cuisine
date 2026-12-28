@@ -91,7 +91,7 @@ class TimeSync(private val context: Context, private val prefs: Prefs, private v
 
     companion object {
         /** 1er janvier 2025 : en dessous, l'heure d'un serveur n'est pas crédible. */
-        private const val MIN_PLAUSIBLE_MS = 1_735_689_600_000L
+        const val MIN_PLAUSIBLE_MS = 1_735_689_600_000L
         private val available: Set<String> by lazy { TimeZone.getAvailableIDs().toHashSet() }
 
         fun current(): String = TimeZone.getDefault().id
@@ -117,6 +117,8 @@ class TimeSync(private val context: Context, private val prefs: Prefs, private v
                         log.write("heure", "erreur : ${e.message}")
                         Result(false, current(), "")
                     }
+                    // heure crédible : l'alarme de synchro de 3 h 30 peut être (re)posée (APP-M1)
+                    if (r.ok) try { app.toque.recipes.SyncService.schedule(context) } catch (e: Throwable) { log.write("synchro", "programmation : $e") }
                     val wait = if (r.ok) 12 * 3600_000L else retries[minOf(i++, retries.size - 1)]
                     if (r.ok) i = 0
                     try {
