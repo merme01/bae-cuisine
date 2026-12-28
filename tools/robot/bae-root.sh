@@ -6,6 +6,30 @@
 #
 # La règle est écrite tout de suite puis toutes les 5 s pendant 2 min : Bae demande le root avant la fin du
 # démarrage, juste après que Magisk a effacé les autorisations (retour et correctif de rerem8433).
+#
+# Signature (APP-N5) : la règle vise un UID, donc n'importe quelle appli installée sous le nom app.toque. Avant de
+# l'écrire, le certificat du paquet installé (lu dans /data/system/packages.xml, texte sur Android 6 et 8.1) est
+# comparé à celui que Bae a enregistré dans /data/adb/bae-cert (dossier de root seul). Bae n'y écrit son certificat
+# qu'après avoir vérifié que CE script le lit à l'identique (`sh bae-root.sh cert`) : un lecteur qui se tromperait
+# sur ce robot ne peut donc pas priver la vraie Bae du root. Règle prudente : on ne refuse que quand les deux
+# certificats sont connus ET différents ; un doute laisse le comportement d'avant.
+# Une réinstallation de Bae signée par une AUTRE clé (changement de clé du projet) doit effacer /data/adb/bae-cert.
+X=/data/system/packages.xml
+EXPECTED=/data/adb/bae-cert
+cert() {
+  i=$(sed -n '/<package name="app\.toque"/,/<\/package>/p' "$X" 2>/dev/null | grep -o '<cert index="[0-9]*"' | head -n 1 | grep -o '[0-9][0-9]*')
+  [ -n "$i" ] || return 0
+  grep -o "<cert index=\"$i\" key=\"[0-9a-f]*\"" "$X" 2>/dev/null | head -n 1 | sed 's/.*key="//; s/"$//'
+}
+if [ "$1" = cert ]; then cert; exit 0; fi
+if [ -s "$EXPECTED" ]; then
+  C=$(cert)
+  E=$(cat "$EXPECTED" 2>/dev/null)
+  if [ -n "$C" ] && [ -n "$E" ] && [ "$C" != "$E" ]; then
+    echo "$(date): app.toque n'est pas signé par le certificat enregistré : root NON accordé" >> /data/adb/bae-root.log
+    exit 0
+  fi
+fi
 # stat donne l'uid avant que le gestionnaire de paquets soit prêt.
 U=$(stat -c %u /data/data/app.toque 2>/dev/null)
 [ -n "$U" ] || exit 0

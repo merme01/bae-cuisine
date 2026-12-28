@@ -5,9 +5,10 @@
 # De nouvelles orphelines à deux vérifications, alors que le même client (état 01) reste connecté = il bloque
 # quelqu'un qui insiste : adbd est redémarré, au plus une fois toutes les 2 min. Un refus isolé (oublié après
 # 30 s) ou une reconnexion rapide laissent aussi une orpheline : la session en cours n'est pas coupée.
-# Sans effet quand l'ADB par le Wi-Fi est coupé. Journal : /data/local/tmp/adbd-veilleur.log.
+# Sans effet quand l'ADB par le Wi-Fi est coupé. Journal : /data/adb/adbd-veilleur.log (dossier de root seul : pas
+# /data/local/tmp, qui appartient à `shell` et où un lien symbolique posé d'avance détournerait l'écriture faite en root).
 # À placer dans /data/adb/service.d/ (droits 755) ; actif au redémarrage suivant.
-LOG=/data/local/tmp/adbd-veilleur.log
+LOG=/data/adb/adbd-veilleur.log
 clients() { cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | grep -o ":15B3 [0-9A-F]*:[0-9A-F]* $1 " | cut -d' ' -f2 | tr '\n' ' '; }
 maintenant() { cut -d. -f1 /proc/uptime; }
 redemarrer() {
