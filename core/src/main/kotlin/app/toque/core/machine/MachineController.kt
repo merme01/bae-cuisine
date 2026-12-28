@@ -511,6 +511,12 @@ class MachineController(
                 // pas de mesure (cf. [weightRing]).
                 weightRingCount = 0
                 weightSampled = false
+                // Une base muette au-delà de `staleMs` puis de retour (LOST), c'est une reprise de liaison
+                // comme une autre, même si le transport n'est jamais tombé (MAC-N4) : la base a pu être
+                // rallumée, on ne sait plus rien, la déclaration d'avant comprise. Même expression que dans
+                // [onTransportUp], qui couvre déjà OFFLINE (transport tombé puis rouvert) ; la toute première
+                // trame, elle, ne défait pas une déclaration faite avant elle.
+                if (link == LinkState.LOST) contentMayBeHot = contentMayBeHot || !codec.temperatureReliable
                 armingCount = 1
                 setLink(LinkState.ARMING)
             }
@@ -618,8 +624,17 @@ class MachineController(
     fun declareContentsNotHot(): Verdict {
         if (codec.temperatureReliable) return Verdict.refuse("declare_measured", tr(
             "Ce robot mesure la température du bol : il n'y a rien à déclarer."))
-        if (lastWire.temperatureLevel > 0 || latest?.heaterOn == true) return Verdict.refuse("declare_heating", tr(
-            "La chauffe est en cours : arrêtez-la d'abord."))
+        val t = latest
+        if (lastWire.temperatureLevel > 0 || t?.heaterOn == true || (t != null && t.targetTemperatureLevel > 0))
+            return Verdict.refuse("declare_heating", tr("La chauffe est en cours : arrêtez-la d'abord."))
+        // **Une mesure chaude ne se contredit pas par un appui** (MAC-N2). Mêmes conditions que
+        // [updateHeatPresumption] : accepter ici, c'était répondre OK puis réarmer à la trame suivante — la
+        // carte du Smart garde la valeur publiée après une cuisson, jusqu'au retrait du bol. Un geste qui
+        // « marche » sans rien faire, sur une règle de sûreté. Le chiffre est un minorant sur cette base
+        // (« au moins »), et c'est bien la règle qui refuse aussi le Turbo sec : les deux disent la même chose.
+        if (t != null && t.actualTemperature >= Limits.HOT_C) return Verdict.refuse("declare_hot", tr(
+            "Le robot mesure encore au moins %d °C : le contenu est chaud. Vide le bol, puis déclare-le de nouveau.",
+            t.actualTemperature))
         contentMayBeHot = false
         return Verdict.OK
     }

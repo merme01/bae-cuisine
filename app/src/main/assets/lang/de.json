@@ -663,6 +663,7 @@
   "Le robot enchaîne tout seul et s'arrête quand il a besoin de toi. Reste dans la cuisine.": "Das Gerät arbeitet selbstständig weiter und pausiert, wenn es dich braucht. Bleib in der Küche.",
   "Le robot est occupé : arrête d'abord le programme lancé sur son écran.": "Das Gerät ist beschäftigt: stoppe zuerst das auf dem Bildschirm gestartete Programm.",
   "Le robot fait tout": "Gerät macht alles",
+  "Le robot mesure encore au moins %d °C : le contenu est chaud. Vide le bol, puis déclare-le de nouveau.": "Der Roboter misst noch mindestens %d °C: Der Inhalt ist heiß. Leere den Topf und melde es dann erneut.",
   "Le robot n'attend rien pour l'instant.": "Das Gerät wartet im Moment auf nichts.",
   "Le robot ne s'est pas arrêté : réessaie": "Das Gerät hat nicht gestoppt: erneut versuchen",
   "Le robot s'arrête, puis lance ton réglage. Tu reprendras la recette où elle en est.": "Das Gerät stoppt und startet deine Einstellung. Du kannst das Rezept danach an dieser Stelle fortsetzen.",

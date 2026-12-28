@@ -125,6 +125,8 @@ class SmartBench(config: ControllerConfig = ControllerConfig()) {
     var lidWeightG = 0
     /** Couvercle ouvert (bit 0x80 de l'octet 12). */
     var lidOpen = false
+    /** Base muette : les trames partent, rien ne revient — **sans** que le transport tombe (MAC-N4). */
+    var silent = false
 
     init {
         c.onTransportUp("banc Smart")
@@ -138,6 +140,7 @@ class SmartBench(config: ControllerConfig = ControllerConfig()) {
             last = c.tick()
             tx += last
             if (last[21].toInt() == 1) tareFrames++
+            if (silent) continue
             val r = ByteArray(Smart.RX_SIZE)
             intArrayOf(0xAA, 0x00, 0x34, 0x01, 0x0F, 0x00, 0x00).forEachIndexed { i, v -> r[i] = v.toByte() }
             r[7] = last[7]; r[8] = 0x08; r[9] = last[9]
@@ -2699,5 +2702,57 @@ class ControllerTest {
         assertFalse(LoadState.net(-300).verifiedEmpty)
         assertTrue(LoadState.net(-300).referenceDoubtful)
         assertFalse(LoadState.UNKNOWN.referenceDoubtful)
+    }
+
+    /**
+     * **MAC-N2 : « Le bol n'est pas chaud » est refusé tant que la base mesure encore ≥ 60 °C.** La carte du
+     * Smart garde la valeur publiée après une cuisson ; la présomption se réarmait à la trame suivante, et
+     * l'appui « marchait » sans rien faire. Un chiffre mesuré parle : la déclaration ne peut pas le contredire.
+     */
+    @Test fun smartADeclarationIsRefusedWhileTheBoardStillMeasuresHot() {
+        val b = SmartBench()
+        b.alter = { it[20] = 0; it[21] = 62 }
+        b.step(1_000)
+        val v = b.c.declareContentsNotHot()
+        assertFalse(v.ok)
+        assertTrue(v.message, v.has("declare_hot"))
+        assertTrue("un minorant se dit « au moins » : ${v.message}", v.message.contains("au moins 62"))
+        assertTrue(b.c.contentMayBeHot)
+        // Bol vidé : la carte retombe à 0, la déclaration passe, et **elle tient** aux trames suivantes.
+        b.alter = {}
+        b.step(1_000)
+        b.declareNotHot()
+        b.step(2_000)
+        assertFalse("la déclaration n'est pas défaite à la trame suivante", b.c.contentMayBeHot)
+    }
+
+    /** Une valeur gardée sous 60 °C ne réarme rien : la déclaration acceptée tient. */
+    @Test fun smartADeclarationHoldsUnderALatchedLukewarmReading() {
+        val b = SmartBench()
+        b.alter = { it[20] = 0; it[21] = 55 }
+        b.step(1_000)
+        b.declareNotHot()
+        b.step(3_000)
+        assertFalse(b.c.contentMayBeHot)
+    }
+
+    /**
+     * **MAC-N4 : une base muette au-delà du seuil de perte réarme la présomption**, même sans que le
+     * transport tombe : ce que dit AGENTS.md (« a link bounce re-arms it »).
+     */
+    @Test fun smartAShortSilenceRearmsThePresumption() {
+        val b = SmartBench()
+        b.step(3_000)
+        b.declareNotHot()
+        assertFalse(b.c.contentMayBeHot)
+        b.silent = true
+        b.step(3_000)
+        assertEquals(LinkState.LOST, b.c.link)
+        b.silent = false
+        b.step(1_000)
+        assertEquals(LinkState.READY, b.c.link)
+        assertTrue("la liaison est revenue, rien n'est plus connu", b.c.contentMayBeHot)
+        val v = b.c.turboPress()
+        assertTrue(v.message, v.has(SafetyPolicy.HOT_BLEND))
     }
 }

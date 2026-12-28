@@ -663,6 +663,7 @@
   "Le robot enchaîne tout seul et s'arrête quand il a besoin de toi. Reste dans la cuisine.": "The robot continues on its own and pauses when it needs you. Stay nearby.",
   "Le robot est occupé : arrête d'abord le programme lancé sur son écran.": "The robot is busy: stop the program started on its screen first.",
   "Le robot fait tout": "Robot does it all",
+  "Le robot mesure encore au moins %d °C : le contenu est chaud. Vide le bol, puis déclare-le de nouveau.": "The robot still measures at least %d °C: the contents are hot. Empty the bowl, then declare it again.",
   "Le robot n'attend rien pour l'instant.": "The robot is not waiting for anything right now.",
   "Le robot ne s'est pas arrêté : réessaie": "The robot did not stop: try again",
   "Le robot s'arrête, puis lance ton réglage. Tu reprendras la recette où elle en est.": "The robot will stop and run your setting. You can resume the recipe from where you left off.",
