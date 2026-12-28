@@ -1552,6 +1552,76 @@ class ControllerTest {
         assertTrue("aucune trame Turbo n'est partie", b.stopped)
     }
 
+    /**
+     * **Le trou du 28/12 : une trame sans mesure pile au retour du bol.** La base du Smart intercale des
+     * trames dont le champ poids ne porte rien (cf. `weightRing`) ; si l'une tombe sur la trame où le bol
+     * revient, la comparaison instantanée échouait et la présomption n'était **pas** réarmée — une fausse
+     * négation, du mauvais côté : le Turbo était accordé sur un bol jamais vidé. Le verdict est désormais
+     * rendu sur la médiane, trois trames plus tard.
+     */
+    @Test fun smartAWeightlessFrameAtTheBowlReturnStillRearmsThePresumption() {
+        val b = SmartBench()
+        b.grossWeightG = 2_465
+        b.step(3_000)
+        assertTrue(b.c.contentMayBeHot)
+        b.alter = { it[12] = 0x40.toByte() }
+        b.step(1_500)
+        assertFalse("retrait constaté : la présomption tombe", b.c.contentMayBeHot)
+        // La trame du retour, et elle seule, n'annonce aucun poids : le zéro parasite relevé le 27/12.
+        b.alter = { for (k in 0 until 4) it[30 + k] = 0 }
+        b.step(100)
+        b.alter = {}
+        b.step(2_000)
+        assertTrue("le bol est revenu plein : la présomption doit être remise", b.c.contentMayBeHot)
+        val v = b.c.turboPress()
+        assertFalse(v.ok)
+        assertTrue(v.message, v.has("turbo_hot"))
+        b.step(100)
+        assertTrue("aucune trame Turbo n'est partie", b.stopped)
+    }
+
+    /**
+     * **Le bol repart pendant la fenêtre de verdict.** Retrait, retour, retrait de nouveau : le verdict en
+     * attente est abandonné et c'est la seconde absence qui tranche, comme si la première n'avait pas eu
+     * lieu. Reposé vide, la levée tient.
+     */
+    @Test fun smartABowlLeavingAgainDuringTheVerdictWindowRestartsTheRule() {
+        val b = SmartBench()
+        b.grossWeightG = 2_465
+        b.step(3_000)
+        b.alter = { it[12] = 0x40.toByte() }
+        b.step(1_500)
+        b.alter = {}
+        b.step(100)                       // le bol revient : verdict en attente, présomption remise
+        assertTrue("réarmée d'emblée, avant toute preuve", b.c.contentMayBeHot)
+        b.alter = { it[12] = 0x40.toByte() }
+        b.step(1_500)                     // il repart, assez longtemps pour être constaté
+        b.alter = {}
+        b.grossWeightG = 2_150            // et revient vidé
+        b.step(2_000)
+        assertFalse("vidé au second retrait : la levée tient", b.c.contentMayBeHot)
+        assertTrue(b.c.turboPress().message, b.c.turboPress().ok)
+    }
+
+    /** La fenêtre de verdict ne survit pas à une coupure de liaison : la reconnexion ne sait plus rien. */
+    @Test fun smartALinkBounceDuringTheVerdictWindowRearmsThePresumption() {
+        val b = SmartBench()
+        b.grossWeightG = 2_465
+        b.step(3_000)
+        b.alter = { it[12] = 0x40.toByte() }
+        b.step(1_500)
+        b.alter = {}
+        b.grossWeightG = 2_150            // il revient vidé : le verdict lèverait la présomption
+        b.step(100)
+        b.c.onTransportDown("câble")
+        b.c.onTransportUp("ttyMT1")
+        b.step(3_000)
+        assertTrue("après une reconnexion, plus rien n'est connu", b.c.contentMayBeHot)
+        val v = b.c.turboPress()
+        assertFalse(v.ok)
+        assertTrue(v.message, v.has("turbo_hot"))
+    }
+
     /** Contre-épreuve du même geste : le bol vidé revient plus léger, et la présomption reste levée. */
     @Test fun smartEmptyingTheBowlStillClearsThePresumption() {
         val b = SmartBench()

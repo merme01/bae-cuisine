@@ -272,6 +272,14 @@ class MachineController(
      * quand aucune levée n'est en attente de vérification. Cf. [updateHeatPresumption].
      */
     private var clearedAtGross: Int? = null
+    /**
+     * Nombre de trames « bol présent » qu'il reste à attendre avant de rendre le verdict sur un retour de
+     * bol ; 0 quand aucun verdict n'est en attente. Cf. [updateHeatPresumption].
+     *
+     * Deux, et pas trois : la trame du retour est déjà rangée dans [weightRing] quand le compte est posé,
+     * il en faut deux de plus pour que la médiane ne porte que des lectures « bol posé ».
+     */
+    private var returnVerdictFrames = 0
     private var tarePending = false
     /**
      * Lecture brute au moment de l'appui sur « Zéro », quand elle y était déjà établie ; `null` sinon.
@@ -595,14 +603,28 @@ class MachineController(
      * inventé pour autant : rien ne nous dit en combien de temps un bol redescend sous 60 °C. On préfère
      * une présomption qui dure à une levée que rien n'appuie.
      *
-     * **Réarmée si le bol revient avec ce qu'il avait en partant.** La levée repose sur une prémisse —
-     * le retrait emporte le contenu — qui est fausse si le bol est simplement soulevé puis reposé, plein.
-     * Le geste est banal (et la documentation l'a longtemps conseillé), et il suffisait à obtenir le Turbo
-     * sur une soupe bouillante sans la moindre confirmation. La balance tranche sans qu'aucune constante
-     * soit inventée : on retient le **brut** lu juste avant le retrait, et si le bol reposé pèse la même
-     * chose à `TARE_SAME_G` près, rien n'a été vidé et la présomption est remise. Vidé, rempli autrement,
-     * ou simplement reposé avec un autre poids, la levée tient. Sens de l'erreur : au pire une
-     * confirmation de trop, jamais une autorisation de trop.
+     * **Réarmée dès que le bol revient, puis levée de nouveau s'il revient plus léger.** La levée repose sur
+     * une prémisse — le retrait emporte le contenu — qui est fausse si le bol est simplement soulevé puis
+     * reposé, plein. Le geste est banal (et la documentation l'a longtemps conseillé), et il suffisait à
+     * obtenir le Turbo sur une soupe bouillante sans la moindre confirmation. La balance tranche sans
+     * qu'aucune constante soit inventée : on retient le **brut** lu juste avant le retrait, et si le bol
+     * reposé pèse la même chose à `TARE_SAME_G` près, rien n'a été vidé.
+     *
+     * Mais ce verdict ne peut pas être rendu sur la trame du retour : la base intercale des trames dont le
+     * champ poids ne porte **aucune** mesure (cf. [weightRing]), et l'une d'elles tombant pile là ferait
+     * rater le réarmement d'un bol jamais vidé. La médiane n'est pas non plus disponible à cet instant —
+     * l'anneau contient encore deux lectures « bol absent ». Alors on **réarme d'abord, sans condition**, on
+     * attend [returnVerdictFrames] trames présentes pour que la médiane ne porte que des lectures « bol
+     * posé », et c'est elle qui lève de nouveau la présomption si le bol est revenu nettement plus léger.
+     *
+     * Sens de l'erreur, et raison du choix : pendant l'attente la présomption est **levée au mauvais sens
+     * pour l'utilisateur et au bon sens pour la sécurité** — au pire une confirmation de trop sur un bol
+     * vidé, jamais une autorisation de trop sur un bol chaud. Différer le réarmement au lieu de le
+     * précéder ouvrirait l'inverse : une fenêtre où le Turbo passe sur une soupe bouillante.
+     *
+     * Un brut **déjà nul** avant le retrait ne prouve rien : un bol qui ne pesait rien revient forcément
+     * « au même poids », vidé ou non. Il n'ouvre donc aucune fenêtre. Un bol qui repart avant le verdict, ou
+     * une coupure de liaison, l'abandonne : la règle repart de l'absence en cours, ou de l'ignorance.
      *
      * Ce garde et celui de la tare lisent **le même bit** et tombent en panne dans des sens opposés :
      * cf. la rubrique « Un seul bit, deux sens de sécurité opposés » de [Telemetry.bowlPresent].
@@ -613,6 +635,9 @@ class MachineController(
             val since = bowlAbsentSince ?: now.also {
                 bowlAbsentSince = it
                 grossBeforeRemoval = lastGrossWithBowl
+                // Le bol repart : le verdict en attente n'a plus d'objet, c'est cette absence-ci qui
+                // tranchera. La présomption reste dans l'état où le retour l'a laissée, c'est-à-dire armée.
+                returnVerdictFrames = 0
             }
             if (now - since >= config.bowlAbsentClearMs && contentMayBeHot) {
                 contentMayBeHot = false
@@ -621,18 +646,26 @@ class MachineController(
             return
         }
         if (bowlAbsentSince != null) {
-            // Le bol revient. S'il pèse ce qu'il pesait en partant, il n'a pas été vidé.
+            // Le bol revient : on réarme sans rien attendre, et on ouvre la fenêtre du verdict.
             // Un brut **déjà nul** avant le retrait ne prouve rien (même raison que dans [observeTare]) :
-            // un bol qui ne pesait rien revient forcément « au même poids », vidé ou non. On ne réarme
-            // que sur une comparaison qui a un sens.
+            // un bol qui ne pesait rien revient forcément « au même poids », vidé ou non. Aucune fenêtre
+            // ne s'ouvre alors, et la levée du retrait tient.
             val before = clearedAtGross
-            // Au **retour**, c'est bien la lecture instantanée qui sert : [steadyWeight] n'est remis à
-            // jour qu'après cet appel (cf. `onBytes`) et vaudrait encore le poids « bol absent », ce qui
-            // raterait le réarmement. Le côté fragile était la capture *avant* le retrait, ci-dessous.
-            if (before != null && before > TARE_SAME_G && Math.abs(t.weight - before) <= TARE_SAME_G)
+            if (before != null && before > TARE_SAME_G) {
                 contentMayBeHot = true
-            clearedAtGross = null
+                returnVerdictFrames = 2
+            } else {
+                clearedAtGross = null
+            }
             grossBeforeRemoval = null
+        } else if (returnVerdictFrames > 0 && --returnVerdictFrames == 0) {
+            // Verdict. La **médiane** ne porte plus que des lectures « bol posé » : une trame sans mesure
+            // tombée au retour ne pèse plus rien dans la décision. Sans médiane (moins de trois trames
+            // depuis une reprise de liaison), aucune lecture n'est croyable et la présomption reste armée.
+            val before = clearedAtGross
+            if (before != null && weightSampled && Math.abs(filteredWeightG - before) > TARE_SAME_G)
+                contentMayBeHot = false
+            clearedAtGross = null
         }
         bowlAbsentSince = null
         // Le poids **établi**, pas la lecture instantanée : les jauges de contrainte et le bit du bol ne
@@ -767,6 +800,7 @@ class MachineController(
         lastGrossWithBowl = null
         grossBeforeRemoval = null
         clearedAtGross = null
+        returnVerdictFrames = 0
         // Après une coupure de liaison on ne sait plus rien : même expression qu'à la construction de
         // [contentMayBeHot]. Sans cela, un bol chaud retiré (présomption levée), une liaison qui saute
         // et revient, puis le bol reposé plein : le réarmement est sauté (`bowlAbsentSince` a été
@@ -783,6 +817,7 @@ class MachineController(
         lastGrossWithBowl = null
         grossBeforeRemoval = null
         clearedAtGross = null
+        returnVerdictFrames = 0
         if (link != LinkState.OFFLINE) setLink(LinkState.OFFLINE)
         if (wasUp && (job?.active == true || turboStartedAt != null))
             raiseFault(FaultCode.TRANSPORT_FAILED, tr("Liaison interrompue : %s", reason))
