@@ -13,9 +13,10 @@ object BowlLoad {
     /** parseFloat() de JavaScript : nombre en tête de texte, 0 sinon. */
     fun parseFloatJs(s: String): Double = NUMBER.find(s)?.value?.trim()?.toDoubleOrNull() ?: 0.0
 
-    /** Poids des ingrédients pesables (g, kg, ml, cl, l), en grammes. */
+    /** Poids des ingrédients pesables (g, kg, ml, cl, l), en grammes. Fraction lue (« 1/2 l » = 500 g),
+     *  bas de la fourchette, sinon le nombre en tête (« 200 env. »). */
     fun grams(r: Recipe): Double = r.allIngredients.sumOf { it ->
-        val q = parseFloatJs(it.qty.replace(",", "."))
+        val q = Quantity.parse(it.qty)?.low ?: parseFloatJs(it.qty.replace(",", "."))
         when (Norm.of(it.unit)) {
             "kg", "l" -> q * 1000
             "g", "ml" -> q
@@ -45,13 +46,21 @@ object BowlLoad {
         return tr("Trop pour le bol : environ %s kg d'ingrédients (2,2 kg maximum). Fais-le en deux fois.", num)
     }
 
-    /** Recette ajustée : les pesées suivent ; les temps et réglages restent ceux de la recette. */
+    /**
+     * Recette ajustée : les pesées suivent, et le texte de l'étape pesée aussi (sinon il dit 200 g quand la
+     * balance attend 380 g, COOK-M4) ; les temps et réglages restent ceux de la recette.
+     */
     fun scaled(r: Recipe, k: Double): Recipe {
         if (k == 1.0) return r
         val label = jsNumber((k * 100).roundToLong() / 100.0).replace(".", ",")
         return r.copy(
             title = r.title + " (×" + label + ")",
-            steps = r.steps.map { s -> s.weigh?.let { w -> s.copy(weigh = w.copy(grams = (w.grams * k).roundToLong().toInt())) } ?: s },
+            steps = r.steps.map { s ->
+                s.weigh?.let { w ->
+                    s.copy(text = Quantity.scaleMetric(s.text, k),
+                        weigh = w.copy(label = Quantity.scaleMetric(w.label, k), grams = (w.grams * k).roundToLong().toInt()))
+                } ?: s
+            },
         )
     }
 
