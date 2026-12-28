@@ -1,9 +1,23 @@
 #!/system/bin/sh
 # Gives control back to the stock Monsieur Cuisine app (run as root on the robot).
-P=de.silpion.mc2
-# Optional first argument: the stock app's home activity. Empty is fine — `set-home-activity` finds
-# the home activity of a bare package on its own.
-H="$1"
+# Usage: sh restore.sh <stock package> [stock home activity]
+#   Connect SKMC 1200 : de.silpion.mc2
+#   Smart   SKMS 1200 : com.tecpal.device.mc30 com.tecpal.device.activity.MainActivity
+# The package is NOT guessed here: Bae disabled the motor service of the package of *this* robot,
+# so re-enabling the other robot's package would leave the stock app unable to cook.
+# The home activity is optional: set-home-activity finds the home activity of a bare package.
+P="$1"
+H="$2"
+if [ -z "$P" ]; then
+  echo "restore.sh: missing the stock app package name (Connect: de.silpion.mc2, Smart: com.tecpal.device.mc30). Nothing was changed."
+  exit 2
+fi
+# Judged by the OUTPUT of `pm path`, not by its exit code: some Android builds exit 0 for a package
+# that is not installed, and a false "installed" here would re-enable nothing.
+if [ -z "$(pm path "$P" 2>/dev/null)" ]; then
+  echo "restore.sh: package '$P' is not installed on this robot: it is probably the other model's stock app. Nothing was changed."
+  exit 2
+fi
 BB=""
 for b in /data/adb/magisk/busybox /sbin/.magisk/busybox/busybox /system/xbin/busybox /system/bin/busybox; do
   if [ -x "$b" ]; then BB="$b"; break; fi
@@ -49,4 +63,4 @@ case "$R" in
 esac
 
 pm disable app.toque >/dev/null 2>&1
-echo "Stock app restored. Restart the robot."
+echo "Stock app restored ($P). Restart the robot."
