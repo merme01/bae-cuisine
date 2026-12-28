@@ -1202,6 +1202,8 @@
   "Le bol a chauffé et cette base ne mesure pas le refroidissement : confirmez le Turbo.": "The bowl has been heated and this base does not measure cooling: confirm Turbo.",
   "Ce robot mesure la température du bol : il n'y a rien à déclarer.": "This robot measures the bowl temperature: there is nothing to declare.",
   "La chauffe est en cours : arrêtez-la d'abord.": "Heating is under way: stop it first.",
+  "Turbo interdit : contenu à au moins %d °C (≥ %d °C)": "Turbo not allowed: contents at least %d °C (≥ %d °C)",
+  "Contenu chaud (au moins %d °C) : confirmez le mixage à vitesse %d": "Hot contents (at least %d °C): confirm blending at speed %d",
   "Turbo interdit : contenu à %d °C (≥ %d °C)": "Turbo not allowed: contents at %d °C (≥ %d °C)",
   "Turbo limité à %d s par appui": "Turbo limited to %d s per press",
   "Turbo refusé : contenu à %d °C (60 °C maximum).": "Turbo refused: contents at %d °C (60 °C maximum).",

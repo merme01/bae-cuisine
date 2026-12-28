@@ -1202,6 +1202,8 @@
   "Le bol a chauffé et cette base ne mesure pas le refroidissement : confirmez le Turbo.": "Der Topf wurde geheizt und diese Platine misst das Abkühlen nicht: Turbo bestätigen.",
   "Ce robot mesure la température du bol : il n'y a rien à déclarer.": "Dieser Roboter misst die Topftemperatur: Es gibt nichts zu erklären.",
   "La chauffe est en cours : arrêtez-la d'abord.": "Das Heizen läuft: Stoppen Sie es zuerst.",
+  "Turbo interdit : contenu à au moins %d °C (≥ %d °C)": "Turbo verboten: Inhalt hat mindestens %d °C (≥ %d °C)",
+  "Contenu chaud (au moins %d °C) : confirmez le mixage à vitesse %d": "Heißer Inhalt (mindestens %d °C): bestätige das Mixen mit Stufe %d",
   "Turbo interdit : contenu à %d °C (≥ %d °C)": "Turbo verboten: Inhalt hat %d °C (≥ %d °C)",
   "Turbo limité à %d s par appui": "Turbo auf %d s pro Tastendruck begrenzt",
   "Turbo refusé : contenu à %d °C (60 °C maximum).": "Turbo abgelehnt: Inhalt hat %d °C (maximal 60 °C).",

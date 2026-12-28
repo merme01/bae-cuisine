@@ -207,18 +207,27 @@ data class LoadState(val netWeightG: Int? = null) {
  * Sur une base dont la température mesurée n'est pas exploitable (le Smart renvoie 0 °C dès qu'elle
  * ne chauffe pas, contenu bouillant compris), une mesure nulle ou absente ne vaut **jamais**
  * « froid » : [mayBeHot] porte alors la présomption, armée par le contrôleur dès qu'une chauffe a
- * eu lieu. Une mesure positive, elle, reste vraie sur les deux bases (la base sous-estime, elle ne
- * surestime pas) : elle sert donc toujours.
+ * eu lieu. Une mesure positive, elle, reste exploitable sur les deux bases — **aucune surestimation n'a
+ * été observée** (quatre cuissons, ce qui n'est pas une preuve) — et elle sert donc toujours.
  *
- * **Une mesure *sous* 60 °C ne prouve rien sur une telle base, et [measured] ne doit jamais y être
- * employée.** Relevé sur le Smart du propriétaire le 28/12 : la même eau à 55 °C, à trois minutes
- * d'écart, se lit 37 °C pendant une cuisson dont la consigne est 37 et 55 °C pendant une cuisson à 90 —
- * la mesure plafonne à la consigne. Elle retombe à 0 au retrait du bol (55 → 0 dans la même trame), à
- * l'extinction, et 28 secondes après la fin d'une cuisson à basse consigne, bol non touché. Un zéro veut
- * donc dire « je ne sais pas » aussi bien que « froid » — c'est tout l'objet de [mayBeHot], et la raison
- * pour laquelle la présomption ne se lève que sur déclaration de la personne
- * (`MachineController.declareContentsNotHot`). L'appli d'origine, elle, accorde le Turbo dès que la
- * lecture est sous 60 : elle prend ce zéro pour du froid.
+ * **Mais elle est un minorant, pas une température**, et une mesure *sous* 60 °C ne prouve rien :
+ * [measured] ne doit jamais servir pour un Smart. Relevé sur ce robot le 28/12 (session « Sonde de
+ * température du bol », journal de Bae et `/api/state` à 0,3 s) : la carte mesure bien en permanence — la
+ * première valeur publiée arrive d'emblée à la vraie température, sans rampe — mais elle ne la **publie**
+ * qu'à travers son régulateur, et l'**écrête à la consigne** : la même eau à 55 °C se lit 37 °C pendant
+ * une cuisson dont la consigne est 37, et 55 °C pendant une cuisson à 90. Elle retombe à 0 au retrait du
+ * bol (55 → 0 dans la même trame), à l'extinction, et 30 s après l'ordre d'arrêt (28 s après `FINISHED`) —
+ * observé deux fois après une cuisson à 37 °C sur une eau à 55 °C, et **pas** après une cuisson à 90 : une
+ * minuterie du firmware, pas une mesure. Un zéro veut donc dire « je ne sais pas » aussi bien que
+ * « froid » — c'est tout l'objet de [mayBeHot], et la raison pour laquelle la présomption ne se lève que
+ * sur déclaration de la personne (`MachineController.declareContentsNotHot`). L'appli d'origine, elle,
+ * accorde le Turbo dès que la lecture est sous 60 : elle prend ce zéro pour du froid.
+ *
+ * **Conséquence sur la garde « mesuré ≥ 60 °C → Turbo refusé sec » : sous une consigne inférieure à
+ * 60 °C, elle est muette par construction** — l'écrêtage interdit à la lecture d'atteindre le seuil, sur
+ * un contenu à 90 °C compris. Elle reste une garde en plus, jamais une garde suffisante : sur une telle
+ * base, ce cas n'est couvert que par [mayBeHot]. Ne jamais s'appuyer sur elle pour affaiblir la
+ * présomption.
  */
 data class HeatState(
     /** Température mesurée par la base, ou `null` quand on n'a aucun échantillon. */
@@ -298,7 +307,11 @@ object SafetyPolicy {
                 // présomption ; aucun appui ne le contredit.
                 val measuredHot = heat.shownC
                 if (measuredHot != null)
-                    v += Violation("turbo_hot", tr("Turbo interdit : contenu à %d °C (≥ %d °C)", measuredHot, Limits.HOT_C))
+                    v += Violation("turbo_hot", if (codec.temperatureReliable)
+                        tr("Turbo interdit : contenu à %d °C (≥ %d °C)", measuredHot, Limits.HOT_C)
+                    // Base qui écrête sa publication à la consigne : le chiffre est un **minorant**, et le
+                    // refus ne doit pas affirmer une précision qu'il n'a pas (cf. [HeatState]).
+                    else tr("Turbo interdit : contenu à au moins %d °C (≥ %d °C)", measuredHot, Limits.HOT_C))
                 // **Chaud seulement présumé : confirmable, comme le mixage rapide l'est déjà.** Le refus
                 // sec d'avant était incohérent — un mixage confirmé à la vitesse 7 passait, le Turbo non,
                 // pour le même geste en plus bref — et sur une base qui ne mesure rien il était
@@ -318,7 +331,8 @@ object SafetyPolicy {
             v += Violation("accessory_turbo", tr("Pas de Turbo avec le fouet"))
         if (kind != JobKind.TURBO && heat.hot && setting.speed >= 4 && !hotBlendConfirmed)
             v += Violation(HOT_BLEND, heat.shownC?.let {
-                tr("Contenu chaud (%d °C) : confirmez le mixage à vitesse %d", it, setting.speed)
+                if (codec.temperatureReliable) tr("Contenu chaud (%d °C) : confirmez le mixage à vitesse %d", it, setting.speed)
+                else tr("Contenu chaud (au moins %d °C) : confirmez le mixage à vitesse %d", it, setting.speed)
             } ?: tr("Le bol a chauffé et cette base ne mesure pas le refroidissement : confirmez le mixage à vitesse %d", setting.speed))
         // Croisement avec la base pilotée : un réglage qu'elle refuserait ne doit jamais atteindre le
         // fil (sinon `encodeTx` lève et le pilotage part en alerte interne, programme déjà commencé).

@@ -1692,6 +1692,37 @@ class ControllerTest {
         assertFalse("ce n'est pas une confirmation qui l'ouvre", v.has(SafetyPolicy.HOT_BLEND))
     }
 
+    /**
+     * **Sur une base dont la publication est écrêtée, un chiffre cité est un minorant.** Mesuré sur le Smart
+     * du propriétaire le 28/12 (session « Sonde de température du bol ») : la carte ne publie la
+     * température qu'à travers son régulateur et **l'écrête à la consigne** — la même eau à 55 °C se lit
+     * 37 °C pendant une cuisson dont la consigne est 37. La première valeur publiée est la vraie, donc le
+     * matériel mesure bien ; c'est la publication qui plafonne. Un refus qui annonce « contenu à 62 °C »
+     * affirmerait donc une précision qu'il n'a pas : il dit « au moins ».
+     */
+    @Test fun smartARefusalQuotesAMeasurementAsALowerBound() {
+        val b = SmartBench()
+        b.declareNotHot()
+        // 62 °C publiés par la base (octets 20-21), au-dessus du seuil : la mesure parle d'elle-même.
+        b.alter = { it[20] = 0; it[21] = 62 }
+        b.step(1_000)
+        val v = b.c.turboPress()
+        assertFalse(v.ok)
+        assertTrue(v.message, v.has("turbo_hot"))
+        assertTrue("un minorant se dit « au moins » : ${v.message}", v.message.contains("au moins"))
+    }
+
+    /** Sur le Connect, rien n'est écrêté : la mesure se cite telle quelle, sans « au moins ». */
+    @Test fun theConnectQuotesItsMeasurementAsIs() {
+        val b = Bench().ready().loaded()
+        b.board.forcedTempC = 80
+        b.step(500)
+        val v = b.c.turboPress()
+        assertFalse(v.ok)
+        assertTrue(v.message, v.has("turbo_hot"))
+        assertFalse("la mesure du Connect n'est pas un minorant : ${v.message}", v.message.contains("au moins"))
+    }
+
     /** Connect : la présomption ne s'arme jamais, la mesure fait foi de bout en bout (aucune régression). */
     @Test fun theConnectNeverPresumesHeat() {
         val b = Bench().ready().loaded()
