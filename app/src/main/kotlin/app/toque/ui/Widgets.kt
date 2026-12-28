@@ -136,27 +136,56 @@ object BowlTemp {
     fun hint(): String = if (!moving) "" else if (up) tr("monte encore") else tr("se stabilise")
 }
 
-/** Poids affiché : le contenu seul, sans le couvercle ni la main qui le ferme (voir LidTracker). */
+/**
+ * Poids affiché : le contenu seul, sans le couvercle ni la main qui le ferme.
+ *
+ * **Une seule chaîne de calcul par base, et c'est tout le propos de cet objet.**
+ *
+ * Sur une base qui pèse **net** (le Connect), la carte ne sait rien du couvercle : [LidTracker] le
+ * déduit tout seul, en apprenant son poids d'une ouverture à l'autre, en reconnaissant un couvercle
+ * posé-non-verrouillé à sa signature, et en tenant bon pendant qu'une main appuie. C'est le seul
+ * mécanisme qui compense le couvercle là-bas, et il reste.
+ *
+ * Sur une base qui pèse **brut** (le Smart), le contrôleur sait déjà tout cela, et mieux : il a les deux
+ * pesées du bol vide — nu et couvert —, donc le poids exact du couvercle, l'état du verrou, et le zéro
+ * logiciel de « Zéro ». `Snapshot.weightG` est alors le poids du contenu, point final. Y empiler
+ * [LidTracker] soustrayait **une seconde fois** un couvercle et un zéro, et c'est ce que le propriétaire
+ * du robot voyait : un affichage qui retombe à −5 g puis −35 g au lieu de peser ce qu'on ajoute, et des
+ * correctifs côté contrôleur qui ne changeaient rien, l'écran ne montrant pas le chiffre du contrôleur.
+ * Le commentaire de `LidTracker.feed` disait déjà que les deux mécanismes ne s'évitaient que par un
+ * « accident de valeur ». Sur cette base-là, on ne passe donc plus par lui du tout.
+ */
 object BowlScale {
     private val tracker = app.toque.core.machine.LidTracker()
     private var prefs: app.toque.Prefs? = null
-    val grams: Int get() = tracker.net
+    /** Vrai quand la base pèse brut : le contrôleur fait tout, et [tracker] est hors circuit. */
+    private var gross = false
+    private var passThrough = 0
+    val grams: Int get() = if (gross) passThrough else tracker.net
 
     /** Le poids du couvercle est gardé d'une fois sur l'autre. */
-    fun init(p: app.toque.Prefs) {
+    fun init(p: app.toque.Prefs, codec: app.toque.core.protocol.BoardCodec) {
         prefs = p
+        gross = codec.scaleIsGross
         if (p.lidWeight > 0) tracker.lidWeight = p.lidWeight
     }
 
     fun feed(s: app.toque.core.machine.Snapshot) {
+        if (gross) { passThrough = s.weightG; return }
         tracker.feed(android.os.SystemClock.elapsedRealtime(), s)
         val l = tracker.lidWeight ?: return
         val p = prefs ?: return
         if (p.lidWeight != l) p.lidWeight = l
     }
 
-    /** Remise à zéro demandée : on repart de ce que dira la base. */
-    fun reset() = tracker.tared()
+    /**
+     * Remise à zéro demandée. Sur une base qui pèse brut, **elle ne fait rien ici** : le zéro appartient
+     * au contrôleur, qui l'applique à l'instant de l'appui s'il le peut et l'abandonne sinon. Le remettre
+     * à zéro d'avance côté interface était l'origine du « 0 g affiché tout de suite » — un zéro affirmé
+     * avant d'être acquis, et parfois jamais acquis. Les écrans lisent `Snapshot.tareWaiting` et écrivent
+     * « — » tant que ce n'est pas tranché.
+     */
+    fun reset() { if (!gross) tracker.tared() }
 }
 
 /** Anneau de température : valeur mesurée au centre, arc proportionnel, repère de consigne. */

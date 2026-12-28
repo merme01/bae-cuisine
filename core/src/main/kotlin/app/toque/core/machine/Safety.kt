@@ -22,7 +22,7 @@ enum class Accessory(private val fr: String, val maxSpeed: Int) {
  * [program] et [smartTemperatureLevel] sont les deux voies par lesquelles un réglage atteint ce que
  * la base sait faire et que le trio vitesse / niveau / sens ne sait pas dire. Tous deux sont nuls
  * par défaut, et une base qui ne les connaît pas les refuse au lieu de les ignorer
- * (cf. [BoardCodec]) : c'est `BoardOffer` qui les pose, jamais un écran.
+ * (cf. `BoardCodec`) : c'est `BoardOffer` qui les pose, jamais un écran.
  *
  * @property program programme imposé de la base par lequel cette phase doit passer, ou `null` pour
  *   le réglage libre. Seule voie admise pour une phase chauffée à l'arrêt sur le Smart.
@@ -40,7 +40,7 @@ data class Setting(
 ) {
     val heated: Boolean get() = temperatureLevel > 0
     /**
-     * Degrés correspondant au cran demandé, **dans la table du Connect**.
+     * Degr\u00e9s correspondant au cran demand\u00e9, **dans la table du Connect**.
      *
      * Règle de toute l'application, écrite ici parce que c'est ici qu'elle se lit : un
      * `temperatureLevel` est **toujours** un cran de la table du Connect ([Mcc.TEMPERATURE_LEVELS]),
@@ -85,20 +85,109 @@ data class JobSpec(
     val hotBlendConfirmed: Boolean = false,
 )
 
+/** Raison précise d'un refus, affichable telle quelle. */
+data class Violation(val code: String, val message: String)
+
+object Limits {
+    const val MAX_SPEED_HEATED = 3
+    const val MAX_SPEED_REVERSE = 3
+    const val MAX_SPEED_KNEAD = 4
+    const val HOT_C = 60
+    const val MAX_MS_HIGH_SPEED = 15 * 60_000L    // vitesse > 6
+    const val MAX_MS_DEFAULT = 99 * 60_000L
+    const val MAX_MS_KNEAD = 120_000L
+    const val MAX_MS_TOAST = 840_000L
+    const val MAX_MS_TURBO_PRESS = 3_000L
+    const val MIN_MS = 1_000L
+    /**
+     * Charge nette minimale pour **démarrer** une chauffe, en grammes. Seuil repris tel quel de la route
+     * téléphone (`WebService.warm`), qui le portait seule depuis l'origine : la résistance chauffe le fond
+     * du bol, et un bol vide monte en température sans rien pour absorber l'énergie.
+     */
+    const val MIN_HEAT_LOAD_G = 150
+    /**
+     * « Le bol est-il vide ? », en grammes : un **zéro**, à la tolérance de la balance près, et rien de
+     * plus. C'est le seul seuil que la règle locale ([SafetyPolicy.checkDryHeatStart]) a le droit de
+     * juger, parce que c'est le seul dont la conclusion soit sûre — sous 15 g il n'y a rien dans le bol.
+     *
+     * **Ne pas y remonter [MIN_HEAT_LOAD_G].** Ces 150 g ont été écrits pour la route distante, où
+     * personne ne voit le bol ; appliqués à toutes les origines ils refusaient, sur l'écran du robot et
+     * sans aucune échappatoire, de faire fondre 80 g de beurre — et rendaient inlançable toute recette
+     * qui commence par là (essai `dryHeatAllowsASmallButRealLoad`).
+     */
+    const val EMPTY_BOWL_G = 15
+    /**
+     * Température de départ la plus basse retenue pour borner une chauffe ([SafetyPolicy.muteProbeBudgetMs]).
+     *
+     * 0 °C, c'est-à-dire **la plus pessimiste possible pour de l'eau liquide** : rien n'est supposé de
+     * l'eau du robinet, et ce choix ne peut qu'allonger le délai accordé à la sonde, jamais le raccourcir.
+     */
+    const val COLD_START_C = 0
+    /**
+     * Facteur de marge du même budget. Il n'a pas de contrepartie physique : c'est le prix payé pour ne
+     * jamais couper une chauffe saine.
+     *
+     * 4 parce que le budget doit couvrir le pire départ que l'on sache nommer — un contenu sorti du
+     * congélateur, dont la fonte absorbe plus d'énergie que ne lui en demande la montée jusqu'au plancher
+     * de la sonde. Rien de matériel n'est déduit de ce chiffre : une marge trop large retarde le défaut,
+     * elle ne le fabrique pas, et c'est le seul sens d'erreur acceptable ici.
+     */
+    const val PROBE_MUTE_MARGIN = 4
+    /**
+     * Rapport minimal entre la **consigne** d'une chauffe et le plancher de la sonde pour que la même
+     * garde s'applique ([SafetyPolicy.muteProbeBudgetMs]).
+     *
+     * La puissance qui sert à calculer le budget se mesure consigne haute (100 °C au protocole), donc
+     * résistance à plein régime d'un bout à l'autre de la montée. Près de sa consigne, la carte module :
+     * sous une consigne voisine du plancher, une partie de la montée se ferait en régime réduit, la
+     * puissance réelle serait inférieure à celle mesurée, le budget trop court — et la garde couperait
+     * une cuisson saine. 2 veut dire : la fenêtre se referme au plus tard à mi-chemin de la consigne,
+     * là où rien n'indique que la carte module déjà.
+     *
+     * Ce que cela coûte, et c'est assumé : **une sonde morte sous une consigne basse n'est pas
+     * détectée.** Une garde qui crie à tort apprend à se méfier de toutes les alertes de l'appareil ;
+     * le sens d'erreur retenu reste « ne coupe pas » plutôt que « coupe à tort ».
+     */
+    const val PROBE_MUTE_SETPOINT_FACTOR = 2
+}
+
 /**
- * Ce que l'on sait de la charge du bol, pour la règle de chauffe à vide.
+ * De quoi borner la durée d'une chauffe au terme de laquelle une sonde muette est **en panne** et non
+ * simplement sous son plancher de mesure. Les deux valeurs se relèvent dans la **même** chauffe
+ * instrumentée (cf. le protocole de la tâche 12) et ne servent qu'ensemble : elles sont donc portées
+ * ensemble, et leur absence est `null` tout court.
  *
- * Ignorer le poids vaut « on ne sait pas », et le mode sûr est alors de **ne pas refuser** : un refus
- * fondé sur l'ignorance n'empêche aucun dégât et interdirait de cuisiner. La règle ne tranche donc que
- * sur un poids net connu.
+ * Aucune valeur par défaut n'existe et il ne faut pas en inventer une (contrainte globale n° 8) : tant
+ * que la mesure n'est pas faite, `ControllerConfig.probeHeatModel` vaut `null` et la garde est **inerte**.
+ */
+data class ProbeHeatModel(
+    /**
+     * Température en deçà de laquelle la base n'annonce rien (elle renvoie 0 °C). Estimée vers 37 °C,
+     * **non mesurée** : c'est la première valeur non nulle vue dans la chauffe instrumentée qui la donne.
+     */
+    val floorC: Int,
+    /**
+     * Puissance de chauffe **utile**, exprimée en grammes-degrés par seconde (combien de grammes la
+     * résistance élève d'un degré en une seconde). Cette unité évite d'écrire une chaleur massique :
+     * la chauffe instrumentée la rend directement, `masse × (floorC − départ) / durée`.
+     */
+    val powerGCPerS: Double,
+)
+
+/**
+ * Ce que l'on sait de la charge du bol, pour la seule règle qui s'y intéresse : la chauffe à vide.
+ *
+ * [netWeightG] est le poids **net**, bol déduit (`Snapshot.weightG`), et vaut `null` quand il n'est pas
+ * connu (`Snapshot.weightKnown` faux : base qui pèse brut, bol vide jamais pesé). Jamais la lecture brute
+ * `Snapshot.rawScaleG`, qui ne vaut que pour une différence et qu'aucun seuil absolu ne doit toucher.
  *
  * **Le sens de l'inconnu est ici l'inverse de celui de [HeatState], et ce n'est pas une incohérence.**
  * Pour la température, ignorer vaut « peut-être brûlant » : le mode sûr est de *refuser*, parce qu'une
  * lame lancée dans une soupe bouillante éclabousse. Pour le poids, ignorer vaut « on ne sait pas » et le
- * mode sûr est de *ne pas refuser* : un refus fondé sur l'ignorance interdirait toute chauffe sur une
- * base qui pèse brut et dont le bol vide n'a jamais été pesé, sans rien prouver — un poids inconnu ne
- * dit pas que le bol est vide. Dans les deux cas la règle choisit le défaut qui ne nuit pas ; les
- * défauts diffèrent parce que les dégâts diffèrent.
+ * mode sûr est de *ne pas refuser* : un refus fondé sur l'ignorance interdirait toute chauffe sur un
+ * Smart dont le bol vide n'a jamais été pesé, sans rien prouver — un poids inconnu ne dit pas que le bol
+ * est vide. Dans les deux cas la règle choisit le défaut qui ne nuit pas ; les défauts diffèrent parce
+ * que les dégâts diffèrent.
  */
 data class LoadState(val netWeightG: Int? = null) {
     /** Bol dont on sait — mesure à l'appui — qu'il n'a pas de quoi absorber une chauffe. */
@@ -137,46 +226,6 @@ data class HeatState(
         /** Base dont la mesure est exploitable : elle dit tout, y compris le froid. */
         fun measured(celsius: Int?) = HeatState(celsius, mayBeHot = false)
     }
-}
-
-/** Raison précise d'un refus, affichable telle quelle. */
-data class Violation(val code: String, val message: String)
-
-object Limits {
-    const val MAX_SPEED_HEATED = 3
-    const val MAX_SPEED_REVERSE = 3
-    const val MAX_SPEED_KNEAD = 4
-    const val HOT_C = 60
-    /**
-     * Charge au-dessous de laquelle le bol est tenu pour **vide**, en grammes.
-     *
-     * C'est un zéro, pas un seuil de recette : un bol vide pèse zéro, et la seule marge nécessaire
-     * est le bruit propre de la balance — la même tolérance que `TARE_SAME_G` dans le contrôleur,
-     * qui sert déjà à dire « le même poids, autant que la balance puisse en juger ». Rien n'est
-     * inventé ici : au-dessus de ce bruit, il y a quelque chose dans le bol.
-     *
-     * Ne pas confondre avec [MIN_HEAT_LOAD_G], qui est tout autre chose.
-     */
-    const val EMPTY_BOWL_G = 15
-
-    /**
-     * Charge minimale exigée pour démarrer une chauffe **commandée à distance**, en grammes.
-     *
-     * Ce n'est pas une règle de l'appareil mais de la commande sans témoin : d'ici personne ne voit
-     * le bol, et un maintien au chaud dure jusqu'à une heure. Le seuil est celui que la route
-     * `/api/warm` appliquait déjà avant que la règle de chauffe à vide existe, et il y reste.
-     *
-     * Devant le robot, c'est [EMPTY_BOWL_G] qui tranche : fondre 80 g de beurre n'est pas une
-     * chauffe à vide, et le refuser là où l'utilisateur a les yeux sur le bol ne protège de rien
-     * tout en empêchant de cuisiner.
-     */
-    const val MIN_HEAT_LOAD_G = 150
-    const val MAX_MS_HIGH_SPEED = 15 * 60_000L    // vitesse > 6
-    const val MAX_MS_DEFAULT = 99 * 60_000L
-    const val MAX_MS_KNEAD = 120_000L
-    const val MAX_MS_TOAST = 840_000L
-    const val MAX_MS_TURBO_PRESS = 3_000L
-    const val MIN_MS = 1_000L
 }
 
 /**
@@ -297,9 +346,8 @@ object SafetyPolicy {
     /**
      * Chauffe à vide : refus de **démarrer** une chauffe sur un bol dont la mesure dit qu'il est vide.
      *
-     * Règle de l'appareil, et non d'une origine : elle valait jusqu'ici pour la seule route `/api/warm`
-     * de l'appli téléphone, si bien qu'une recette ou l'écran du robot pouvaient lancer la même chauffe
-     * sur le même bol vide. Elle est ici au seul endroit que toutes les origines traversent.
+     * Règle de l'appareil, pas d'un modèle : elle vaut pour le Connect comme pour le Smart. Elle ne
+     * refuse que sur un poids net **connu** (cf. [LoadState]).
      *
      * **Au démarrage seulement, et c'est délibéré.** Elle n'est pas dans [checkSetting], qui est rejoué
      * à chaque changement de phase et à chaque reprise : une sauce qui réduit pendant 40 minutes passe
@@ -310,12 +358,49 @@ object SafetyPolicy {
      * qui **introduit** la chauffe en cours de route (`adjust`). **Pas à la reprise après pause** : ce
      * site est écarté exprès, la reprise la plus fréquente suivant une ouverture de couvercle, et un
      * refus y enfermerait précisément la réduction que la règle ne doit pas tuer. Ne pas « réparer »
-     * cette absence : un essai l'interdit (`dryHeatGatesTheStartAndNeverInterruptsACook`).
+     * cette absence : `MachineController.resume` le redit sur place, et un essai l'interdit
+     * (`dryHeatGatesTheStartAndNeverInterruptsACook`).
      */
     fun checkDryHeatStart(load: LoadState): Violation? =
         if (!load.verifiedEmpty) null
         else Violation(DRY_HEAT, tr("Le bol est vide : il n'y a rien à chauffer."))
 
+    /**
+     * Durée de chauffe commandée au-delà de laquelle une sonde restée à 0 °C est **en panne**, en
+     * millisecondes ; `null` quand la règle ne peut rien conclure et doit se taire.
+     *
+     * Remplace le contrôle « 0 °C = sonde morte » que la tâche 7 a dû désactiver sur une base dont la
+     * mesure n'est pas exploitable : là-bas un zéro au repos est normal, et refuser dessus interdisait
+     * toute chauffe à vie, seule une chauffe faisant répondre la sonde.
+     *
+     * **Pourquoi pas un délai constant.** La base n'annonce rien sous un plancher
+     * ([ProbeHeatModel.floorC]) et le temps pour l'atteindre dépend de la masse chauffée : quelques
+     * dizaines de secondes pour 200 mL, plusieurs minutes pour 2 L. Un délai fixe serait soit assez large
+     * pour ne rien protéger, soit une panne fabriquée en pleine cuisson. D'où une borne en fonction de la
+     * masse : `marge × m × (plancher − départ) / puissance`.
+     *
+     * Elle se tait dans trois cas, et chacun est un `null` ici plutôt qu'un chiffre approché :
+     *  - **masse inconnue** ([LoadState]) : sans masse il n'y a pas de borne. Sens de l'inconnu inverse de
+     *    celui de [HeatState], pour la raison écrite dans le KDoc de [LoadState] ;
+     *  - **masse sous [Limits.MIN_HEAT_LOAD_G]** : une chauffe n'y démarre pas ([checkDryHeatStart]), et
+     *    quelques grammes de bruit sur un bol presque vide donneraient un budget de quelques secondes ;
+     *  - **modèle non mesuré** : inerte plutôt que faux ;
+     *  - **consigne trop basse** devant le plancher : la puissance du modèle est celle d'une résistance à
+     *    plein régime, et elle ne vaut pas pour une montée qui s'achève près de la consigne
+     *    (cf. [Limits.PROBE_MUTE_SETPOINT_FACTOR]).
+     *
+     * [setpointC] est la consigne **commandée**, en degrés de la table d'origine (`Setting.temperatureC`),
+     * et non une température mesurée : c'est bien le régime demandé à la résistance qui est en cause.
+     */
+    fun muteProbeBudgetMs(load: LoadState, model: ProbeHeatModel?, setpointC: Int): Long? {
+        val grams = load.netWeightG ?: return null
+        if (grams < Limits.MIN_HEAT_LOAD_G) return null
+        val m = model ?: return null
+        if (m.powerGCPerS <= 0.0 || m.floorC <= Limits.COLD_START_C) return null
+        if (setpointC < Limits.PROBE_MUTE_SETPOINT_FACTOR * m.floorC) return null
+        val seconds = Limits.PROBE_MUTE_MARGIN * grams.toDouble() * (m.floorC - Limits.COLD_START_C) / m.powerGCPerS
+        return (seconds * 1_000.0).toLong()
+    }
 
     fun formatDuration(ms: Long): String {
         val s = ms / 1000

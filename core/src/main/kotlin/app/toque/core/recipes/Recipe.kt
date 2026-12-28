@@ -101,11 +101,12 @@ data class StepMachine(
      * codec de la base réellement pilotée, pour que le refus soit celui de ce robot-là.
      */
     fun violations(codec: BoardCodec = ConnectCodec): List<Violation> {
-        if (program == StepProgram.TURBO) {
-            val v = ArrayList<Violation>()
-            if (accessory == Accessory.WHISK) v += Violation("accessory_turbo", tr("Pas de Turbo avec le fouet"))
-            return v
-        }
+        // Turbo : pas de JobSpec (il se pilote à l'appui), on juge le réglage seul, base comprise.
+        // L'écran ne montre que le premier motif : « Pas de Turbo avec le fouet » nomme le vrai
+        // problème, la limite de vitesse du fouet n'en étant que la conséquence.
+        if (program == StepProgram.TURBO)
+            return SafetyPolicy.checkSetting(Programs.turboSetting(), JobKind.TURBO, accessory, HeatState(), true, codec)
+                .sortedBy { if (it.code == "accessory_turbo") 0 else 1 }
         val v = ArrayList<Violation>()
         if (tempC != 0 && Mcc.levelForCelsius(tempC) < 0)
             v += Violation("temp_table", tr("Température %d °C absente de la machine", tempC))

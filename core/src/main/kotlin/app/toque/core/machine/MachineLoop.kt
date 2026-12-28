@@ -21,6 +21,9 @@ class MachineLoop(
     private val onSnapshot: (Snapshot) -> Unit = {},
     private val onEvent: (MachineEvent) -> Unit = {},
     private val log: (String) -> Unit = {},
+    /** Liaison ouverte mais base muette depuis ce délai : on la referme pour la rouvrir (pont à moitié mort). */
+    private val silentCloseMs: Long = 5_000,
+    private val reopenDelayMs: Long = 2_000,
     /** Protocole de la base pilotée, transmis au contrôleur. Le Connect reste le défaut. */
     codec: BoardCodec = ConnectCodec,
 ) {
@@ -30,6 +33,9 @@ class MachineLoop(
     private val controller = MachineController(clock, config, codec)
     @Volatile private var transport: Transport? = null
     private var nextOpenAt = 0L
+    private var openedAt = 0L
+    /** Fermetures consécutives pour silence : la réouverture s'espace (chacune coûte des appels su et un force-stop). */
+    private var silentCloses = 0
     private var openFailures = 0
     @Volatile private var running = false
     @Volatile var suspended = false
@@ -50,11 +56,22 @@ class MachineLoop(
         exec.submit(Callable { block(controller) }).get(3, TimeUnit.SECONDS)
 
     fun post(block: (MachineController) -> Unit) {
-        exec.execute {
+        exec.execute { guarded("commande en échec") { block(controller) } }
+    }
+
+    /**
+     * Toute exception sur le fil machine peut laisser le contrôleur à moitié modifié : alerte, programme
+     * abandonné. (Sans ce garde, l'exécuteur l'avalerait sans rien dire, y compris à la réception des trames.)
+     */
+    private inline fun guarded(what: String, block: () -> Unit) {
+        try {
+            block()
+        } catch (t: Throwable) {
+            if (!running) return
+            log("$what : $t")
             try {
-                block(controller)
-            } catch (t: Throwable) {
-                log("commande en échec : $t")
+                controller.failSafe(t)
+            } catch (_: Throwable) {
             }
         }
     }
@@ -63,9 +80,20 @@ class MachineLoop(
         try {
             tick()
         } catch (t: Throwable) {
+            if (!running) return
             log("erreur de boucle : $t")
+            // état peut-être à moitié modifié : alerte et programme abandonné, puis STOP
+            try {
+                controller.failSafe(t)
+            } catch (_: Throwable) {
+            }
             try {
                 transport?.write(controller.stopFrame())
+            } catch (_: Throwable) {
+            }
+            // l'écran doit voir l'alerte même si tick() échoue à chaque fois
+            try {
+                onSnapshot(controller.snapshot())
             } catch (_: Throwable) {
             }
         }
@@ -73,7 +101,17 @@ class MachineLoop(
 
     private fun tick() {
         val now = clock.nowMs()
+        if (!running) return
         if (transport == null && !suspended && now >= nextOpenAt) openTransport(now)
+        val open = transport
+        if (open != null) {
+            if (controller.lastSampleAtMs > openedAt) silentCloses = 0
+            if (now - maxOf(openedAt, controller.lastSampleAtMs) > silentCloseMs) {
+                closeTransport(open, tr("la base ne répond plus"))
+                nextOpenAt = now + minOf(reopenDelayMs shl silentCloses.coerceAtMost(5), 60_000L)
+                silentCloses++
+            }
+        }
         val frame = controller.tick()
         val t = transport
         if (t != null) {
@@ -102,10 +140,12 @@ class MachineLoop(
             controller.transportName = t.name
             log("ouverture impossible (${t.name}) : ${e.message}")
             lastOpenError = e.message ?: e.toString()
+            if (e is UnsupportedBoardException) controller.onUnsupportedBoard(lastOpenError)
             return
         }
         lastOpenError = ""
         openFailures = 0
+        openedAt = clock.nowMs()
         transport = t
         controller.onTransportUp(t.name)
         log("liaison ouverte : ${t.name}")
@@ -128,7 +168,7 @@ class MachineLoop(
                 if (n == 0) continue
                 val copy = buffer.copyOf(n)
                 exec.execute {
-                    if (transport === t) controller.onBytes(copy, n)
+                    guarded("réception en échec") { if (transport === t) controller.onBytes(copy, n) }
                 }
             }
         } catch (e: IOException) {
@@ -147,7 +187,7 @@ class MachineLoop(
         } catch (_: Throwable) {
         }
         controller.onTransportDown(reason)
-        nextOpenAt = clock.nowMs() + 2_000
+        nextOpenAt = clock.nowMs() + reopenDelayMs
         log("liaison fermée : $reason")
     }
 

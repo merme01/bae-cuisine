@@ -120,6 +120,12 @@ class MachineClient(private val context: Context) {
         app.toque.ui.BowlScale.reset()
         sendRaw(Ipc.TARE, null, null)
     }
+    /** Pèse le bol vide, couvercle retiré : première des deux références (cf. MachineController). */
+    fun calibrateScale(cb: (Verdict) -> Unit) = sendRaw(Ipc.CALIBRATE_SCALE, null, cb)
+
+    /** La seconde, couvercle posé : c'est dans cette position que le robot chauffe. */
+    fun calibrateScaleCovered(cb: (Verdict) -> Unit) = sendRaw(Ipc.CALIBRATE_SCALE_COVERED, null, cb)
+
     fun acknowledge(cb: (Verdict) -> Unit) = sendRaw(Ipc.ACK_FAULT, null, cb)
     fun turboDown(accessory: Accessory, cb: (Verdict) -> Unit) =
         sendRaw(Ipc.TURBO_DOWN, Bundle().apply { putString("accessory", accessory.name) }, cb)

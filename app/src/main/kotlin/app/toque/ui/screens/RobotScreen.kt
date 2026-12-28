@@ -51,8 +51,13 @@ class RobotScreen(a: MainActivity) : Screen(a) {
         zero.isClickable = true
         zero.contentDescription = tr("Remettre la balance à zéro")
         zero.setOnClickListener {
-            a.machine.tare()
-            a.toast(tr("Retire ta main : remise à zéro dans 1 seconde"))
+            val snap = a.machine.snapshot
+            val blocker = zeroBlocker(snap)
+            // Plus aucune confirmation : ce Zéro ne détruit plus rien. Il demandait avant, parce que la
+            // tare partait à la carte et faisait déclasser les deux pesées du bol vide ; c'est désormais un
+            // décalage logiciel (`MachineController.tareOffsetG`), et une question sans conséquence à la
+            // clé n'apprend rien à personne. Seul `zeroBlocker` parle encore, quand le geste n'a pas de sens.
+            if (blocker != null) a.toast(blocker, Ui.WARN) else startTare()
         }
         w.addView(zero, LinearLayout.LayoutParams(Ui.u(80), Ui.u(52)))
         top.addView(w, LinearLayout.LayoutParams(0, Ui.u(72), 1.6f).apply { rightMargin = Ui.u(14) })
@@ -103,6 +108,38 @@ class RobotScreen(a: MainActivity) : Screen(a) {
         refreshTimer()
         return root
     }
+
+    /**
+     * La remise à zéro elle-même, les vérifications faites.
+     *
+     * [zeroBlocker] est **rejoué ici** : entre l'appui et l'envoi, un bol retiré ferait annoncer
+     * « remise à zéro dans 1 seconde » pour une demande que le contrôleur abandonne
+     * (`MachineController.observeTare`, branche sans bol).
+     */
+    private fun startTare() {
+        val blocker = zeroBlocker(a.machine.snapshot)
+        if (blocker != null) {
+            a.toast(blocker, Ui.WARN)
+            return
+        }
+        a.machine.tare()
+        a.toast(tr("Retire ta main : remise à zéro dans 1 seconde"))
+    }
+
+    /**
+     * Ce qui empêche une remise à zéro d'aboutir, en toutes lettres, ou `null` quand rien ne l'empêche.
+     * Écrit une fois et appelé deux fois : à l'appui sur « Zéro » et de nouveau à l'envoi.
+     */
+    private fun zeroBlocker(s: Snapshot): String? = when {
+        // Sans échantillon, ce n'est pas le bol qui manque mais la liaison : accuser le bol envoie son
+        // propriétaire poser un bol déjà en place.
+        !s.hasSample -> tr("Pas de mesure de la base : vérifie la liaison avant de remettre la balance à zéro")
+        // Sur une balance qui pèse brut, la demande est abandonnée sans bol (cf. MachineController.observeTare) :
+        // on le dit, au lieu d'annoncer une remise à zéro qui n'aura pas lieu.
+        a.codec.scaleIsGross && !s.bowlDetected -> tr("Pose le bol avant de remettre la balance à zéro")
+        else -> null
+    }
+
 
     /** Une mesure : libellé, grande valeur. */
     private fun measure(label: String): LinearLayout {
@@ -195,6 +232,9 @@ class RobotScreen(a: MainActivity) : Screen(a) {
         if (g.id == "clean") {
             items += Pair(tr("Nettoyage pas à pas")) { clean() }
             items += Pair(tr("Historique des cuissons")) { a.closeOverlay(); a.push(ActivityScreen(a)) }
+            // Seulement sur une base qui pèse brut : ailleurs la carte est déjà tarée, il n'y a rien
+            // à peser et le bouton n'aurait aucun sens.
+            if (a.codec.scaleIsGross) items += Pair(tr("Peser le bol vide")) { weighEmptyBowl() }
         }
         for ((rawLabel, m) in g.list) {
             val label = tr(rawLabel)
@@ -218,6 +258,41 @@ class RobotScreen(a: MainActivity) : Screen(a) {
         card.addView(Ui.text(c, tr("Le réglage s'ouvre prêt : tu peux tout changer avant de démarrer."), 15f, Ui.TEXT2), Ui.lp(t = 14))
         card.addView(Ui.button(c, tr("Fermer"), Ui.Style.GHOST, height = 50) { a.closeOverlay() }, Ui.lp(Ui.MATCH, Ui.WRAP, t = 10))
         a.showOverlay(card, 720)
+    }
+
+    /**
+     * Relève le poids du bol vide comme référence. Rien ne permet de mesurer qu'un bol est vide : c'est
+     * l'utilisateur qui l'affirme, le contrôleur vérifiant tout le reste (bol détecté, couvercle retiré,
+     * moteur arrêté, poids stable). Sans cette référence, le poids net reste inconnu.
+     */
+    private fun weighEmptyBowl() {
+        a.confirm(
+            tr("Peser le bol vide"),
+            tr("1 sur 2 : bol vide et sec, posé dans le robot, couvercle retiré. Ne touche ni le bol ni l'écran."),
+            tr("C'est bon, peser"), icon = Icon.Kind.SPARKLES,
+        ) {
+            a.machine.calibrateScale { v ->
+                if (v.ok) weighCoveredBowl() else a.refusal(v)
+            }
+        }
+    }
+
+    /**
+     * Seconde pesée, couvercle posé. Ce n'est pas un raffinement : la balance pèse aussi le couvercle et
+     * **le robot ne chauffe que couvercle posé**, donc sans elle le poids est inconnu pendant toute
+     * chauffe et la protection contre la chauffe à vide reste muette. On enchaîne les deux, un
+     * propriétaire qui s'arrête après la première n'ayant qu'une moitié de balance.
+     */
+    private fun weighCoveredBowl() {
+        a.confirm(
+            tr("Peser le bol avec son couvercle"),
+            tr("2 sur 2 : pose le couvercle sur le bol vide et verrouille-le, bouchon compris. C'est dans cette position que le robot chauffe, et la balance pèse aussi le couvercle."),
+            tr("C'est bon, peser"), icon = Icon.Kind.SPARKLES,
+        ) {
+            a.machine.calibrateScaleCovered { v ->
+                if (v.ok) a.toast(tr("Poids du bol vide enregistré")) else a.refusal(v)
+            }
+        }
     }
 
     private fun clean() {
@@ -286,11 +361,16 @@ class RobotScreen(a: MainActivity) : Screen(a) {
 
     override fun onSnapshot(s: Snapshot) {
         // la base n'envoie pas de poids pendant un programme
-        weight.text = if (!s.hasSample || s.running) "—" else "${BowlScale.grams} g"
+        weight.text =
+            if (!s.hasSample || s.running || !s.weightKnown || s.tareWaiting) "—" else "${BowlScale.grams} g"
         problem.text = when {
             !s.hasSample -> tr("Base non connectée")
             s.hasFault -> s.faultMessage
             !s.bowlDetected -> tr("Bol absent")
+            // Les deux pesées manquent : la balance affiche « — » et une chauffe commandée à distance
+            // est refusée. Sans ce rappel, cet état passe pour une panne de balance. Une seule
+            // branche, les deux pesées étant indissociables.
+            s.emptyBowlRefsMissing -> tr("2 pesées du bol vide à faire (Entretien)")
             else -> ""
         }
     }

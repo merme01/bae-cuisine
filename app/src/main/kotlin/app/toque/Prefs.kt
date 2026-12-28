@@ -2,6 +2,7 @@ package app.toque
 
 import android.content.Context
 import android.content.SharedPreferences
+import app.toque.core.machine.NO_EMPTY_BOWL_REF
 import app.toque.core.i18n.I18n
 import app.toque.core.i18n.tr
 import app.toque.core.i18n.trKey
@@ -15,6 +16,10 @@ import java.io.FileOutputStream
 class Prefs(context: Context) {
     @Suppress("DEPRECATION")
     private val p: SharedPreferences = context.getSharedPreferences("toque", Context.MODE_MULTI_PROCESS)
+    // Écrit par le processus :machine : un fichier à lui, pour ne jamais réécrire « toque » avec une
+    // copie périmée des réglages de l'interface.
+    @Suppress("DEPRECATION")
+    private val m: SharedPreferences = context.getSharedPreferences("toque-machine", Context.MODE_MULTI_PROCESS)
 
     enum class Mode(val key: String, private val fr: String) {
         DEMO("demo", trKey("Démo (base simulée)")),
@@ -147,6 +152,31 @@ class Prefs(context: Context) {
         get() = p.getBoolean("vendorSession", false)
         set(v) {
             p.edit().putBoolean("vendorSession", v).commit()
+        }
+
+    /**
+     * Poids du bol vide **sans couvercle** relevé sur ce robot, en grammes, ou [NO_EMPTY_BOWL_REF] tant
+     * qu'il est inconnu.
+     *
+     * **Il peut être négatif** (carte tarée bas), d'où une sentinelle hors domaine plutôt que le signe.
+     * Un `-1` écrit par une version antérieure se relit « aucune référence » côté contrôleur, qui dit ce
+     * que ce choix coûte.
+     */
+    var emptyBowlG: Int
+        get() = m.getInt("emptyBowlG", NO_EMPTY_BOWL_REF)
+        set(v) {
+            m.edit().putInt("emptyBowlG", v).commit()
+        }
+
+    /**
+     * Le même poids **couvercle posé**. La balance pèse aussi le couvercle, et le robot ne chauffe que
+     * couvercle posé : c'est cette référence-là qui sert pendant une chauffe, et sans elle le poids y
+     * reste inconnu.
+     */
+    var emptyBowlCoveredG: Int
+        get() = m.getInt("emptyBowlCoveredG", NO_EMPTY_BOWL_REF)
+        set(v) {
+            m.edit().putInt("emptyBowlCoveredG", v).commit()
         }
 
     private val probeFile: File? = context.filesDir?.let { File(it, "probe_seen") }

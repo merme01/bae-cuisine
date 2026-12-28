@@ -31,6 +31,8 @@ object Ipc {
     const val SUSPEND_PORT = 21
     const val RESUME_PORT = 22
     const val SIM = 23
+    const val CALIBRATE_SCALE = 24
+    const val CALIBRATE_SCALE_COVERED = 25
 
     /** Clé de la langue de l'interface, jointe à chaque commande. */
     const val LANG = "lang"

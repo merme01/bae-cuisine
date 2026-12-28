@@ -5,7 +5,6 @@ import android.view.View
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
-import app.toque.core.protocol.ConnectCodec
 import app.toque.core.cook.StepDoses
 import app.toque.core.i18n.I18n
 import app.toque.core.i18n.tr
@@ -437,7 +436,7 @@ class CookScreen(a: MainActivity, private val recipe: Recipe, startStep: Int, pr
             accessory = machines[0].accessory,
             hotBlendConfirmed = hotBlendOk,
         )
-        return spec.takeIf { SafetyPolicy.checkJob(it, a.snapshot.heat, ConnectCodec).isEmpty() }
+        return spec.takeIf { SafetyPolicy.checkJob(it, a.snapshot.heat, a.codec).isEmpty() }
     }
 
     /**
@@ -459,13 +458,32 @@ class CookScreen(a: MainActivity, private val recipe: Recipe, startStep: Int, pr
         return n
     }
 
+    /**
+     * La tare d'une étape pesée. **Ni confirmation ni avertissement** : dans une recette, la tare est le
+     * geste attendu, et elle ne coûte plus rien.
+     *
+     * Elle avertissait, jusqu'ici, que les deux pesées du bol vide seraient à refaire — c'était vrai tant
+     * que la tare partait à la carte, qui déplaçait son zéro et forçait le contrôleur à déclasser ses
+     * références. « Zéro » est désormais un décalage logiciel qui ne touche à rien
+     * (`MachineController.tareOffsetG`) : l'avertissement était devenu un mensonge, et il part avec la
+     * cause.
+     */
+    private fun tare() {
+        a.machine.tare()
+    }
+
     override fun onSnapshot(s: Snapshot) {
         val w = recipe.steps.getOrNull(index)?.weigh
         if (w != null) {
+            // Poids net inconnu (balance qui pèse brut, bol vide jamais pesé) : on n'affiche pas un chiffre
+            // qu'on ne connaît pas. L'étape avance quand même, son suivi ne travaille que sur des écarts.
+            // `tareWaiting` : une remise à zéro demandée et pas encore tranchée. Tant qu'elle ne l'est pas,
+            // aucun chiffre n'est acquis — ni l'ancien, ni le zéro — et l'écran écrit « — ».
+            val known = s.hasSample && s.weightKnown && !s.tareWaiting
             val g = app.toque.ui.BowlScale.grams
-            weighValue.text = if (s.hasSample) "$g g" else "—"
-            weighBar.progress = if (w.grams > 0) g.toFloat() / w.grams else 0f
-            weighBar.color = if (g > w.grams * 1.05f) Ui.WARN else if (g >= w.grams * 0.95f) Ui.OK else Ui.COOL
+            weighValue.text = if (known) "$g g" else "—"
+            weighBar.progress = if (known && w.grams > 0) g.toFloat() / w.grams else 0f
+            weighBar.color = if (!known) Ui.COOL else if (g > w.grams * 1.05f) Ui.WARN else if (g >= w.grams * 0.95f) Ui.OK else Ui.COOL
         }
         val running = launchedStep >= 0 && s.jobActive
         if (running && launchedCount > 1 && s.phaseIndex != seenPhase &&

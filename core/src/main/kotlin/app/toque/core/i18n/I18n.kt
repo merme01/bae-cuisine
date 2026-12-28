@@ -32,7 +32,8 @@ object I18n {
         val texts = HashMap<String, String>()
         for ((k, v) in o) {
             if (k !is String || k.startsWith("_")) continue
-            if (v is String && v.isNotEmpty()) texts[k] = v
+            // une traduction aux paramètres différents ferait planter String.format : on garde le français
+            if (v is String && v.isNotEmpty() && placeholders(v) == placeholders(k)) texts[k] = v
         }
         val name = (o["_name"] as? String)?.takeIf { it.isNotBlank() } ?: code
         return Language(code, name, texts)
@@ -61,13 +62,30 @@ object I18n {
     fun select(code: String?) {
         current = find(code) ?: FRENCH
     }
+
+    private val PLACEHOLDER = Regex("""%(?:\d+\$)?[-#+ 0,(]*\d*(?:\.\d+)?[a-zA-Z%]""")
+
+    /** Paramètres d'un texte, dans l'ordre (%s, %d, %.1f…). */
+    fun placeholders(text: String): List<String> = PLACEHOLDER.findAll(text).map { it.value }.toList()
 }
 
 /** Traduit un texte écrit en français dans la langue de l'interface (le français s'il manque). */
 fun tr(fr: String): String = I18n.current.texts[fr] ?: fr
 
-/** Comme [tr], avec des paramètres au format `String.format` (%s, %d…). */
-fun tr(fr: String, vararg args: Any?): String = String.format(I18n.locale, tr(fr), *args)
+/**
+ * Comme [tr], avec des paramètres au format `String.format` (%s, %d…). Ne lève jamais : la boucle
+ * moteur construit ses messages d'alerte avec, une traduction mal formée retombe sur le français.
+ */
+fun tr(fr: String, vararg args: Any?): String =
+    try {
+        String.format(I18n.locale, tr(fr), *args)
+    } catch (_: java.util.IllegalFormatException) {
+        try {
+            String.format(I18n.locale, fr, *args)
+        } catch (_: java.util.IllegalFormatException) {
+            fr
+        }
+    }
 
 /** Marque un texte à traduire plus tard avec [tr] (sans le traduire tout de suite). */
 fun trKey(fr: String): String = fr

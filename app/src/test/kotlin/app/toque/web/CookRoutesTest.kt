@@ -28,7 +28,12 @@ import java.nio.file.Files
 
 /** Routes de commande branchées sur le vrai WebService + CookEngine (machine remplacée par un faux pilote). */
 class CookRoutesTest {
-    private var snap = Snapshot(link = LinkState.READY, hasSample = true, bowlDetected = true, weightG = 0, actualTempC = 23)
+    // `netLoadG = 0` : bol **mesuré** vide, l'état de départ de ces essais. Sans lui le net serait inconnu
+    // et la règle de chauffe à vide se tairait, ce qui n'est pas ce que ces essais décrivent.
+    private var snap = Snapshot(
+        link = LinkState.READY, hasSample = true, bowlDetected = true,
+        weightG = 0, netLoadG = 0, actualTempC = 23,
+    )
     private val ops = ArrayList<String>()
     private var verdict: Verdict = Verdict.OK
     private val driver = object : CookDriver {
@@ -93,23 +98,6 @@ class CookRoutesTest {
     private fun token() = json(post("/api/pair", "{\"code\":\"${pairing.code}\",\"device\":\"test\"}"))["token"] as String
 
     /**
-     * Poids qui ne prouve plus la charge (après une tare) : la règle commune se tait — un poids qui ne
-     * prouve rien ne prouve pas le bol vide — mais la route **distante** refuse quand même, pour une
-     * autre raison : d'ici personne ne voit le bol, et « maintien au chaud 60 min » chaufferait un bol
-     * vide une heure durant. Devant le robot, la même demande passe ; c'est pourquoi ce refus-là vit
-     * dans la route et non dans `Safety.kt`.
-     */
-    @Test fun warmRefusesAnUnprovenWeightForWantOfEyesOnTheBowl() {
-        val t = token()
-        snap = snap.copy(weightG = 0, netLoadG = null); engine.tick(0, snap)
-        assertEquals(409, post("/api/warm", "{\"minutes\":20}", t).status)
-        // et ce n'est pas la règle de chauffe à vide : elle, sur ce poids-là, n'a rien à dire
-        assertNull(SafetyPolicy.checkDryHeatStart(LoadState.UNKNOWN))
-        snap = snap.copy(weightG = 600, netLoadG = 600); engine.tick(0, snap)
-        assertEquals(200, post("/api/warm", "{\"minutes\":20}", t).status)
-    }
-
-    /**
      * Le trou que la première version de cette règle laissait ouvert : `/api/warm` était gardée, mais
      * `/api/manual` montait à 130 °C pendant 99 minutes **sans aucune garde de poids**, et
      * `/api/cook` lançait une recette chauffante de la même façon. La justification écrite pour
@@ -141,6 +129,55 @@ class CookRoutesTest {
         assertEquals(200, post("/api/warm", "{\"minutes\":20,\"tempC\":130,\"speed\":10}", t).status)
         val run = json(get("/api/state"))["run"].obj()
         assertEquals("Maintien au chaud · 60 °C", run["title"])
+    }
+
+    /**
+     * Chauffe à vide, route téléphone : la règle est désormais celle de `Safety.kt`, commune à toutes les
+     * origines (tâche 14). Elle ne refuse que sur un poids net **connu** et sous le seuil. Un poids
+     * inconnu — balance brute du Smart, bol vide jamais pesé — ne prouve pas que le bol est vide : il ne
+     * refuse plus, sans quoi un Smart non calibré ne chaufferait jamais. Le bol **mesuré** vide, lui,
+     * reste refusé en 409 (cf. `warmIsFixedAndGuarded`), ici comme depuis l'écran du robot.
+     */
+    @Test fun warmFollowsTheCommonDryHeatRule() {
+        val t = token()
+        snap = snap.copy(weightG = 0, weightKnown = true, netLoadG = 0); engine.tick(0, snap)
+        val vide = post("/api/warm", "{\"minutes\":20}", t)
+        assertEquals(409, vide.status)                                         // bol mesuré vide
+        assertEquals(SafetyPolicy.DRY_HEAT, json(vide)["code"])
+        snap = snap.copy(weightG = 600, weightKnown = true, netLoadG = 600); engine.tick(0, snap)
+        assertEquals(200, post("/api/warm", "{\"minutes\":20}", t).status)
+    }
+
+    /**
+     * **Le téléphone se range au verdict du contrôleur, il ne le refait pas.** Bol plein qu'on vient de
+     * tarer pour peser un ajout : le net retombe sous le seuil, mais il ne prouve plus rien
+     * (`Snapshot.netLoadG` nul, cf. `MachineController.loadForDryHeat`). Refuser ici « le bol
+     * semble vide » sur un bol plein, pendant que l'écran du robot accepte, était le défaut corrigé
+     * localement et resté vivant sur cette route.
+     */
+    @Test fun warmTrustsTheControllerVerdictRatherThanRecomputingIt() {
+        val t = token()
+        snap = snap.copy(weightG = 0, weightKnown = true, netLoadG = null); engine.tick(0, snap)
+        assertEquals(200, post("/api/warm", "{\"minutes\":20}", t).status)
+    }
+
+    /**
+     * Poids inconnu : la règle commune se tait (un poids inconnu ne prouve pas le bol vide), mais la
+     * route **distante** refuse quand même, pour une autre raison et sous un autre code — d'ici personne
+     * ne voit le bol, et « maintien au chaud 60 min » chaufferait un bol vide une heure. Devant le robot,
+     * la même demande passe : c'est pourquoi ce refus n'est pas dans `Safety.kt`.
+     */
+    @Test fun warmRefusesAnUnknownWeightForWantOfEyesOnTheBowl() {
+        val t = token()
+        // Comme le contrôleur le publierait : un poids inconnu ne prouve rien non plus.
+        snap = snap.copy(weightG = 600, weightKnown = false, netLoadG = null); engine.tick(0, snap)
+        val r = post("/api/warm", "{\"minutes\":20}", t)
+        assertEquals(409, r.status)
+        assertEquals(WebService.WEIGHT_UNSUPERVISED, json(r)["code"])
+        // et ce n'est pas la règle de chauffe à vide : elle, sur ce poids-là, n'a rien à dire
+        assertNull(SafetyPolicy.checkDryHeatStart(LoadState.UNKNOWN))
+        snap = snap.copy(weightKnown = true, netLoadG = 600); engine.tick(0, snap)
+        assertEquals(200, post("/api/warm", "{\"minutes\":20}", t).status)
     }
 
     @Test fun remindersAndHistory() {
@@ -209,6 +246,40 @@ class CookRoutesTest {
         val run = json(get("/api/state"))["run"].obj()
         assertEquals("Soupe (×1,5)", run["title"])
         assertEquals(1200L, run["add"].obj()["grams"])
+    }
+
+    /**
+     * **Une chauffe commandée du téléphone exige les mêmes yeux que « maintien au chaud ».** Le refus de
+     * supervision et le minimum de 150 g n'existaient que sur `/api/warm`, alors que `/api/manual` atteint
+     * 130 °C pendant 99 minutes et que `/api/cook` démarre une recette entière. Bol vide, bol inconnu,
+     * ou charge trop faible pour absorber une heure de chauffe sans personne devant : refusé ici, accepté
+     * comme avant depuis l'écran du robot, où l'utilisateur voit le bol.
+     *
+     * N'est jugé que ce qui **chauffe** : un mixage à froid n'a rien à prouver (cf. les 200 de
+     * `manualIsValidatedThenRunsThroughTheEngine`, tous sans température).
+     */
+    @Test fun remoteHeatNeedsEyesAndRealContents() {
+        val t = token()
+        val chauffe = "{\"program\":\"manuel\",\"seconds\":600,\"speed\":2,\"tempC\":100}"
+        // bol mesuré vide : la règle commune de chauffe à vide
+        snap = snap.copy(weightG = 0, weightKnown = true, netLoadG = 0); engine.tick(0, snap)
+        val vide = post("/api/manual", chauffe, t)
+        assertEquals(409, vide.status)
+        assertEquals(SafetyPolicy.DRY_HEAT, json(vide)["code"])
+        // poids inconnu : d'ici personne ne voit le bol
+        snap = snap.copy(weightG = 600, weightKnown = false, netLoadG = null); engine.tick(100, snap)
+        val inconnu = post("/api/manual", chauffe, t)
+        assertEquals(409, inconnu.status)
+        assertEquals(WebService.WEIGHT_UNSUPERVISED, json(inconnu)["code"])
+        // 80 g : l'écran du robot l'accepte (dryHeatAllowsASmallButRealLoad), le téléphone non
+        snap = snap.copy(weightG = 80, weightKnown = true, netLoadG = 80); engine.tick(200, snap)
+        assertEquals(409, post("/api/manual", chauffe, t).status)
+        // un mixage à froid, lui, n'a rien à prouver sur ce bol-là
+        assertEquals(200, post("/api/manual", "{\"program\":\"manuel\",\"seconds\":10,\"speed\":2}", t).status)
+        engine.abort(); repeat(60) { engine.tick(300 + it * 100L, snap) }
+        // bol réellement chargé : la chauffe part
+        snap = snap.copy(weightG = 600, netLoadG = 600); engine.tick(10_000, snap)
+        assertEquals(200, post("/api/manual", chauffe, t).status)
     }
 
     @Test fun manualIsValidatedThenRunsThroughTheEngine() {

@@ -2085,6 +2085,7 @@
   const icoSvg = (paths) => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + paths + "</svg>";
   function pageManual(m) {
     const lv = liveValues(m), net = Math.max(0, m.weightG - (m.tareG || 0));
+    // Le « 0 » ne touche plus aux deux pesées du bol vide : c'est un décalage logiciel côté robot.
     const tare = async () => { try { await api.post("/api/tare"); toast(T("Balance remise à zéro")); } catch (e) { if (e.auth) pairSheet(); else toast(e.message); } };
     // écran du robot éteint (refusé pendant une cuisson) ; son bouton rotatif le rallume
     const sleep = async () => { try { await api.post("/api/sleep"); toast(T("Écran du robot en veille")); } catch (e) { if (e.auth) pairSheet(sleep); else toast(e.message); } };

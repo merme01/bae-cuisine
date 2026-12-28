@@ -74,6 +74,7 @@ class MainActivity : Activity() {
 
     val prefs: Prefs get() = app.prefs
     val machine get() = app.machine
+    val codec: app.toque.core.protocol.BoardCodec get() = app.codec
     val snapshot: Snapshot get() = app.machine.snapshot
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -98,7 +99,7 @@ class MainActivity : Activity() {
         frame.addView(rail, LinearLayout.LayoutParams(Ui.u(88), Ui.MATCH))
         frame.addView(column, LinearLayout.LayoutParams(0, Ui.MATCH, 1f))
         root.addView(frame, Ui.flp())
-        BowlScale.init(prefs)
+        BowlScale.init(prefs, codec)
         WebControl.onReminder = { title, text ->
             main.post {
                 cue(Sounds.Cue.TIMER)

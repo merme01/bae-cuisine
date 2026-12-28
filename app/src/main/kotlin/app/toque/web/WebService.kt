@@ -113,27 +113,6 @@ class WebService(
 
     // ------------------------------------------------------------------ cuisson
 
-    /**
-     * Refus d'une chauffe **commandée à distance**, par-dessus la règle de l'appareil.
-     *
-     * Ce n'est pas la même question. `Safety.checkDryHeatStart` répond « le bol est-il vide »,
-     * et devant le robot cela suffit : l'utilisateur a les yeux sur le bol. D'ici, personne ne les
-     * a, et une chauffe dure jusqu'à 99 minutes à 130 °C. Deux conditions de plus, donc :
-     *
-     * - le poids doit **prouver** la charge (pas de tare qui ait pu effacer du contenu) ;
-     * - il doit atteindre [Limits.MIN_HEAT_LOAD_G], le seuil que `/api/warm` appliquait déjà avant
-     *   que la règle de l'appareil existe.
-     *
-     * Vaut pour les **trois** routes qui démarrent une chauffe (`cook`, `manual`, `warm`) et non
-     * pour la seule `warm` : `manual` va plus haut et plus longtemps qu'elle, et c'est elle qui
-     * courait le plus grand risque.
-     */
-    private fun remoteHeatRefusal(s: Snapshot): WebBackend.Outcome? {
-        val net = s.netLoadG ?: return err(409, tr("Poids incertain depuis la dernière remise à zéro : relance la chauffe depuis l'écran du robot."))
-        if (net < Limits.MIN_HEAT_LOAD_G) return err(409, tr("Chauffe à distance refusée : le bol contient moins de %d g et personne ne le surveille. Lance-la depuis l'écran du robot.", Limits.MIN_HEAT_LOAD_G))
-        return null
-    }
-
     private fun cook(b: Map<String, Any?>): WebBackend.Outcome {
         val r0 = (b["id"] as? String)?.let { recipes.get(it) } ?: return err(404, tr("Recette introuvable"))
         val canon0 = recipes.getCanonical(r0.id) ?: r0
@@ -174,6 +153,49 @@ class WebService(
         if (m.tempC > 0) remoteHeatRefusal(s)?.let { return it }
         val plan = CookPlan("manuel", tr("Mode manuel · %s", label.ifEmpty { tr("réglage libre") }), listOf(CookStep(text, m, null, Stop.AUTO, false, 0)), hot, 0)
         return engine.start(plan, truthy(b["hotBlendOk"]), "téléphone").toOutcome()
+    }
+
+    /**
+     * ⚠ Refus propres aux chauffes **commandées à distance**, et à elles seules : trois raisons, dans cet
+     * ordre, toutes en 409.
+     *
+     * 1. **Bol mesuré vide** : la règle commune de `Safety.kt`, celle de toutes les origines (écran du
+     *    robot, recettes, programmes). La charge vient de `Snapshot.heatLoad`, seul endroit où cette
+     *    traduction s'écrit : elle repose sur le verdict du contrôleur (`weightProvesLoad`) et surtout pas
+     *    sur `weightKnown`, qui ne sait rien d'une tare — reconstruite ici, elle refusait sur un bol plein
+     *    qu'on venait de tarer, alors que `startJob` l'acceptait.
+     * 2. **Poids inconnu** : ce refus ne dit pas que le bol est vide, il dit que d'ici on ne peut pas le
+     *    savoir. La règle commune se tait sur un poids inconnu, à juste titre — un refus fondé sur
+     *    l'ignorance interdirait toute chauffe sur un Smart jamais calibré, et devant son robot
+     *    l'utilisateur voit le bol. Personne ne le voit quand la commande vient du téléphone.
+     * 3. **Moins de [Limits.MIN_HEAT_LOAD_G]** : ces 150 g ont toujours été l'exigence de cette route, et
+     *    y restent. La règle locale ne juge, elle, qu'un zéro ([Limits.EMPTY_BOWL_G]) : faire fondre 80 g
+     *    de beurre est une opération ordinaire devant le robot, mais « 99 min à 130 °C » lancé du
+     *    téléphone sur 80 g, en étant sorti, ne l'est pas. Le seuil se tait quand le net ne prouve rien
+     *    (bol taré sur le Connect, cf. 1) : refuser là-dessus était le défaut que
+     *    `warmTrustsTheControllerVerdict…` garde.
+     *
+     * **Appelée aux seuls instants où une chauffe démarre d'ici** : `warm`, `manual` quand le réglage
+     * chauffe, `cook` quand la **première** étape chauffe. Pas sur un mixage à froid, qui n'a rien à
+     * prouver, ni en cours de recette, où l'utilisateur a déjà vu le bol.
+     */
+    private fun remoteHeatRefusal(s: Snapshot): WebBackend.Outcome? {
+        SafetyPolicy.checkDryHeatStart(s.heatLoad)?.let { return err(409, it.message, SafetyPolicy.DRY_HEAT) }
+        if (!s.weightKnown) return err(
+            409,
+            tr("Poids inconnu : d'ici je ne peux pas voir si le bol est vide. Sur le robot, Robot › Entretien › « Peser le bol vide », puis réessaie."),
+            WEIGHT_UNSUPERVISED,
+        )
+        // Le net **vrai** (`netLoadG`), jamais `weightG` : celui-ci porte le zéro logiciel posé par
+        // « Zéro » en recette et retombe à 0 sur un bol plein. Inconnu, le seuil se tait — c'est le refus
+        // de supervision juste au-dessus qui a déjà parlé.
+        val net = s.netLoadG
+        if (net != null && net < Limits.MIN_HEAT_LOAD_G) return err(
+            409,
+            tr("Chauffe à distance refusée : le bol contient moins de %d g et personne ne le surveille. Lance-la depuis l'écran du robot.", Limits.MIN_HEAT_LOAD_G),
+            WEIGHT_UNSUPERVISED,
+        )
+        return null
     }
 
     /**
@@ -321,7 +343,16 @@ class WebService(
         }
 
         private fun ok(vararg extra: Pair<String, Any?>) = WebBackend.Outcome(200, linkedMapOf<String, Any?>("ok" to true).apply { putAll(extra) })
-        fun err(status: Int, msg: String) = WebBackend.Outcome(status, linkedMapOf("error" to msg))
+        /**
+         * Refus de supervision de la route distante : « d'ici, je ne peux pas voir si le bol est vide ».
+         * Distinct de `SafetyPolicy.DRY_HEAT`, qui affirme le bol vide, mesure à l'appui.
+         */
+        const val WEIGHT_UNSUPERVISED = "weight_unsupervised"
+
+        /** [code] : raison lisible par la page, en plus du message. Absent quand il n'y en a pas. */
+        fun err(status: Int, msg: String, code: String? = null) = WebBackend.Outcome(
+            status, linkedMapOf<String, Any?>("error" to msg).apply { if (code != null) put("code", code) },
+        )
         private fun String?.toOutcome() = if (this == null) ok() else err(409, this)
     }
 }

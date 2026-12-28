@@ -1,6 +1,8 @@
 package app.toque.core.machine
 
 import app.toque.core.i18n.tr
+import app.toque.core.protocol.BoardCodec
+import app.toque.core.protocol.Direction
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
@@ -72,14 +74,19 @@ object RootShell {
 }
 
 /**
- * Liaison série réelle avec la base moteur (`/dev/ttyMT0`, 4800 bauds), via un petit pont
+ * Liaison série réelle avec la base moteur (port et débit selon [BoardModel]), via un petit pont
  * shell exécuté en root. Exige un accès exclusif : l'appli d'origine doit être arrêtée.
+ *
+ * [codec] doit être celui de la boucle de pilotage : sa trame STOP est celle que le pont écrit
+ * si l'application disparaît.
  */
 class RootSerialTransport(
-    private val device: String = "/dev/ttyMT0",
-    private val baud: Int = 4800,
-    private val vendorPackage: String? = "de.silpion.mc2",
+    model: BoardModel,
+    private val codec: BoardCodec,
+    private val vendorPackage: String? = model.stockPackage,
 ) : Transport {
+    private val device = model.device
+    private val baud = model.baud
     override val name: String get() = tr("Base moteur (%s)", device)
 
     @Volatile private var process: Process? = null
@@ -120,10 +127,7 @@ class RootSerialTransport(
         if (foreign.isNotEmpty())
             throw IOException(tr("Le port série est déjà utilisé par : %s", foreign.joinToString()))
 
-        val script = "D=$device; B=$bb; " +
-            "\$B stty -F \$D $baud raw -echo cs8 -cstopb -parenb -crtscts clocal cread || exit 3; " +
-            "\$B cat \$D & R=\$!; trap 'kill \$R 2>/dev/null' EXIT INT TERM HUP; " +
-            "\$B cat > \$D; kill \$R 2>/dev/null"
+        val script = bridgeScript(device, bb, baud, codec)
         val p = ProcessBuilder("su", "-c", script).start()
         process = p
         try {
@@ -160,14 +164,60 @@ class RootSerialTransport(
     override fun close() {
         val p = process ?: return
         process = null
-        try {
-            p.outputStream.close()
-        } catch (_: IOException) {
+        closeBridge(p, closeGraceMs(codec))
+    }
+
+    companion object {
+        /**
+         * Temps laissé au pont pour écrire ses STOP avant d'être détruit. `destroy()` ne s'intercepte
+         * pas : des trames espacées seraient coupées en route. C'est un plafond, on repart dès que le
+         * pont s'est terminé.
+         */
+        internal fun closeGraceMs(codec: BoardCodec): Long =
+            if (codec.stopGapMs == 0L) 150L else 900L + 3 * codec.stopGapMs
+
+        /** Ferme le tube du pont (ce qui déclenche ses STOP), attend sa fin, puis le détruit. */
+        internal fun closeBridge(p: Process, graceMs: Long) {
+            try {
+                p.outputStream.close()
+            } catch (_: IOException) {
+            }
+            val end = System.nanoTime() + graceMs * 1_000_000
+            try {
+                while (System.nanoTime() < end) {
+                    try {
+                        p.exitValue()
+                        break
+                    } catch (_: IllegalThreadStateException) {
+                        Thread.sleep(10)
+                    }
+                }
+            } catch (_: InterruptedException) {
+            }
+            p.destroy()
         }
-        try {
-            Thread.sleep(150)
-        } catch (_: InterruptedException) {
+
+        /**
+         * Pont shell : `cat` lit le port en tâche de fond, `cat > $D` y écrit ce que l'appli envoie.
+         * Quand l'appli disparaît sans prévenir (processus tué, plantage natif), son tube se ferme :
+         * le pont écrit alors lui-même trois trames STOP (fonction S, appelée par le trap EXIT, donc aussi
+         * après un signal), car rien ne dit que la base s'arrête d'elle-même quand elle ne reçoit plus rien.
+         * La trame STOP est celle de [codec] : celle d'un autre modèle n'arrêterait rien.
+         * Si [BoardCodec.stopGapMs] n'est pas nul (Smart), chaque trame est suivie de cette pause, pour
+         * qu'une trame coupée en pleine émission n'avale pas les STOP, et S ignore alors les signaux
+         * pour ne pas être interrompue à la première trame. Le script du Connect n'a ni l'un ni l'autre.
+         * `>>` : identique à `>` sur le port série, et vérifiable avec un fichier ordinaire (MachineLoopTest).
+         */
+        fun bridgeScript(device: String, busybox: String, baud: Int, codec: BoardCodec): String {
+            val stop = codec.stopFrame(Direction.CLOCKWISE).joinToString("") { "\\%03o".format(it.toInt() and 0xFF) }
+            val gap = codec.stopGapMs
+            val guard = if (gap > 0) "trap '' INT TERM HUP; " else ""
+            val pause = if (gap > 0) " \$B usleep ${gap * 1000};" else ""
+            return "D=$device; B=$busybox; " +
+                "S() { ${guard}for i in 1 2 3; do \$B printf '$stop' >> \$D;$pause done; }; " +
+                "\$B stty -F \$D $baud raw -echo cs8 -cstopb -parenb -crtscts clocal cread || exit 3; " +
+                "\$B cat \$D & R=\$!; trap 'S; kill \$R 2>/dev/null' EXIT; trap 'exit 1' INT TERM HUP; " +
+                "\$B cat > \$D"
         }
-        p.destroy()
     }
 }

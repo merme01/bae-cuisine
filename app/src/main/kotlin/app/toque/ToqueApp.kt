@@ -24,6 +24,31 @@ class ToqueApp : Application() {
     /** Recettes commencées, à reprendre. */
     val sessions: Sessions by lazy { Sessions(prefs) }
     val led: LedRing by lazy { LedRing(this) }
+
+    /** Robot reconnu, ou `null` : l'interface le nomme au Diagnostic, elle n'en déduit rien d'autre. */
+    val boardModel: app.toque.core.machine.BoardModel? get() = app.toque.machine.HardwareProbe.model
+
+    private var codecMode: Prefs.Mode? = null
+    private var codecCache: app.toque.core.protocol.BoardCodec = app.toque.core.protocol.ConnectCodec
+
+    /**
+     * Codec de la base réellement pilotée, vu de l'interface : c'est là qu'elle lit la table de
+     * température, les opérations possibles et la fiabilité de la mesure, au lieu de supposer le
+     * Connect. Même expression que le service de pilotage, donc même réponse : en démo et avec le
+     * jumeau, c'est le Connect quel que soit le robot.
+     *
+     * Recalculé quand le mode de liaison change (le codec du Smart a un état, on n'en crée pas un par
+     * rafraîchissement d'écran). Lu depuis le fil de l'interface uniquement.
+     */
+    val codec: app.toque.core.protocol.BoardCodec
+        get() {
+            val mode = prefs.mode
+            if (codecMode != mode) {
+                codecCache = app.toque.core.machine.BoardModel.codecFor(mode == Prefs.Mode.HARDWARE, boardModel)
+                codecMode = mode
+            }
+            return codecCache
+        }
     val sounds: app.toque.ui.Sounds by lazy { app.toque.ui.Sounds(this, prefs) }
 
     override fun onCreate() {
