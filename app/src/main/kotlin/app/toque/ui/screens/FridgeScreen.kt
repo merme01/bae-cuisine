@@ -231,13 +231,6 @@ class FridgeScreen(a: MainActivity) : Screen(a) {
         }
     }
 
-    private val tick = object : Runnable {
-        override fun run() {
-            read()
-            view.postDelayed(this, 2_000)
-        }
-    }
-
     override fun onShow() {
         if (shelf < 0) shelf = 0
         val store = WebControl.store
@@ -245,12 +238,11 @@ class FridgeScreen(a: MainActivity) : Screen(a) {
         drawShelves()
         drawGrid()
         search()
-        view.removeCallbacks(tick)
-        view.postDelayed(tick, 2_000)
+        startTicking(2_000) { read() }
     }
 
     override fun onHide() {
-        view.removeCallbacks(tick)
+        stopTicking()
     }
 
     private companion object {
