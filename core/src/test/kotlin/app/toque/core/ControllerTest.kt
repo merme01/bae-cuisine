@@ -2821,4 +2821,44 @@ class ControllerTest {
         assertTrue(v.message, v.has(SafetyPolicy.HOT_BLEND))
         assertTrue(b.c.adjust(speed = 5, temperatureLevel = 0, hotBlendConfirmed = true).ok)
     }
+
+    /**
+     * **MAC-N7 : chaque programme prédéfini, sur le Smart, est accepté ou refusé par un code de la base —
+     * jamais une exception au tick.** Une seule traduction (`BoardOffer.forBoard`) protège une phase de
+     * repos chauffée ; cet essai la tient.
+     */
+    @Test fun smartEveryPredefinedProgramIsAcceptedOrRefusedCleanly() {
+        val specs = ArrayList<JobSpec>()
+        specs += Programs.knead(45_000)
+        specs += Programs.toast(120_000)
+        specs += Programs.steam(60_000)
+        for (speed in 1..10) specs += Programs.manual(speed, 0, Direction.CLOCKWISE, 20_000)
+        for (speed in 1..3) specs += Programs.manual(speed, 0, Direction.COUNTER_CLOCKWISE, 20_000)
+        for (level in 1 until Mcc.TEMPERATURE_LEVELS.size) specs += Programs.manual(1, level, Direction.CLOCKWISE, 20_000)
+        for (raw in specs) {
+            val spec = raw.copy(hotBlendConfirmed = true)
+            val b = SmartBench().calibrated(2_000)
+            b.grossWeightG = 2_600
+            b.step(2_000)
+            val v = b.c.startJob(spec)
+            if (!v.ok) {
+                assertTrue("${spec.label} ${spec.phases.map { it.setting }} : ${v.violations.map { it.code }}",
+                    v.violations.all { it.code.startsWith("board_") })
+                continue
+            }
+            b.step(minOf(spec.totalMs, 80_000) + 5_000)
+            assertEquals("${spec.label} ${spec.phases.map { it.setting }}", "", b.c.snapshot().faultCode)
+        }
+    }
+
+    /** MAC-B2 : un Stop pendant l'arrêt final dit que le programme est fini. */
+    @Test fun aStopDuringTheFinalStopIsAnnounced() {
+        val b = Bench().ready()
+        assertTrue(b.c.startJob(Programs.manual(2, 0, Direction.CLOCKWISE, 2_000)).ok)
+        assertTrue((0 until 100).any { b.step(100); b.snap.jobState == JobState.STOPPING.name })
+        b.events.clear()
+        b.c.stop()
+        assertEquals(JobState.FINISHED.name, b.snap.jobState)
+        assertTrue("${b.events}", b.events.any { it.type == EventType.JOB_FINISHED })
+    }
 }

@@ -884,6 +884,10 @@ class MachineController(
 
     private fun desiredSetting(): Setting {
         if (fault != null || link != LinkState.READY) return stopSetting()
+        // Couvercle ouvert : rien ne part, quel que soit l'état de la tâche (MAC-B1). Le front d'ouverture
+        // met déjà en pause ([onLidOpened]) ; ceci lit l'état lui-même, pour qu'aucun chemin qui n'aurait
+        // pas vu ce front ne fasse tourner la lame couvercle ouvert.
+        if (latest?.lidOpen == true) return stopSetting()
         if (turboStartedAt != null) return Programs.turboSetting()
         val j = job ?: return stopSetting()
         if (j.state != JobState.RUNNING || j.waitingStop != null) return stopSetting()
@@ -1035,7 +1039,11 @@ class MachineController(
             j.endReason = tr("Arrêté")
             emit(EventType.JOB_ABORTED, tr("Arrêté"))
         } else if (j.state == JobState.STOPPING) {
+            // Le temps était écoulé : c'est une fin, et elle se dit comme une fin (MAC-B2) — sans cet
+            // évènement, un écran qui attend JOB_FINISHED pour passer à l'étape suivante restait bloqué.
             j.state = JobState.FINISHED
+            j.endReason = tr("Terminé")
+            emit(EventType.JOB_FINISHED, j.spec.label)
         }
         return Verdict.OK
     }
@@ -1403,8 +1411,15 @@ class MachineController(
         return now - since >= codec.stopSettleMs
     }
 
+    /**
+     * Arrêt constaté **par une trame reçue après l'envoi du STOP** (MAC-M2). La barrière naît dans
+     * [updateJob], avant que [tick] n'écrive la trame d'arrêt : la première trame reçue ensuite peut être
+     * partie de la base avant ce STOP, et lever la barrière sur un état d'avant l'ordre — un départ en sens
+     * inverse à 100 ms d'un arrêt jamais confirmé. Deux trames après la barrière, il en est passé au moins
+     * une qui répond à la trame d'arrêt.
+     */
     private fun barrierMet(b: Barrier, now: Long): Boolean =
-        seq > b.afterSeq && fresh(now) && motorSettled(now)
+        seq > b.afterSeq + 1 && fresh(now) && motorSettled(now)
 
     private fun updateJob(now: Long) {
         val j = job ?: return
