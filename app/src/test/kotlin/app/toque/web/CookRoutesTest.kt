@@ -521,4 +521,18 @@ class CookRoutesTest {
         snap = snap.copy(weightG = 0, netLoadG = 0); engine.tick(300, snap)
         assertEquals(200, post("/api/control", "{\"action\":\"stop\"}", t).status)
     }
+
+    /** « Reprendre » une chauffe depuis le téléphone est une chauffe à distance ; depuis le robot, non. Hors pause, le moteur répond lui-même. */
+    @Test fun resumingAHeatFromThePhoneIsGuarded() {
+        val t = token()
+        snap = snap.copy(weightG = 600, weightKnown = true, netLoadG = 600); engine.tick(0, snap)
+        assertEquals(200, post("/api/manual", "{\"program\":\"rissoler\",\"seconds\":300}", t).status)
+        repeat(60) { engine.tick(100L + it * 100L, snap) }          // fin du compte à rebours : ça cuit
+        assertEquals("cooking", engine.view()!!["phase"])
+        assertEquals("La cuisson n'est pas en pause.", json(post("/api/control", "{\"action\":\"resume\"}", t))["error"])
+        assertEquals(200, post("/api/control", "{\"action\":\"pause\"}", t).status)
+        snap = snap.copy(weightKnown = false, netLoadG = null); engine.tick(7_000, snap)
+        assertEquals(WebService.WEIGHT_UNSUPERVISED, json(post("/api/control", "{\"action\":\"resume\"}", t))["code"])
+        assertNull(engine.control("resume"))
+    }
 }

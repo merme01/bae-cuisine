@@ -165,13 +165,16 @@ class WebService(
         if (plan == null || plan.id != v["recipeId"] || plan.steps.size != (v["steps"] as? Number)?.toInt()) return true
         val i = (v["step"] as? Number)?.toInt() ?: return true
         val phase = v["phase"]
+        val waiting = phase == CookEngine.ADD || phase == CookEngine.HAND
+        // hors de la phase où le geste a un sens, le moteur refuse lui-même, avec le bon message
         return when (action) {
             // le moteur fait tourner l'étape courante elle-même, puis ce qui s'enchaîne
             "added" -> if (phase == CookEngine.TIMER) autoChainHeats(plan, i + 1)
-                else heats(plan.steps.getOrNull(i)?.machine) || autoChainHeats(plan, i + 1)
-            "resume" -> heats(plan.steps.getOrNull(i)?.machine) || autoChainHeats(plan, i + 1)
-            // l'étape suivante n'est entrée que si elle part seule
-            else -> autoChainHeats(plan, i + 1)
+                else waiting && (heats(plan.steps.getOrNull(i)?.machine) || autoChainHeats(plan, i + 1))
+            "resume" -> phase == CookEngine.PAUSED && (heats(plan.steps.getOrNull(i)?.machine) || autoChainHeats(plan, i + 1))
+            "skip" -> waiting && autoChainHeats(plan, i + 1)
+            // minuteur d'une étape « geste » : à son terme, l'étape suivante est entrée si elle part seule
+            else -> phase == CookEngine.HAND && autoChainHeats(plan, i + 1)
         }
     }
 
