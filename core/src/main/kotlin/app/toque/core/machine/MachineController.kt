@@ -821,6 +821,11 @@ class MachineController(
 
         val wire = applyRamp(desiredSetting(), now)
         armHeatIfUnreliable(wire)
+        // **Une chauffe efface l'accord « chaud » de la tâche** (COOK-N1, côté contrôleur). Donné avant elle,
+        // il portait sur un autre contenu : un mixage ou un réglage qui la suit doit le redemander. Sans
+        // effet sur la phase chauffée elle-même — une chauffe n'admet que la vitesse 3 au plus, sous le seuil
+        // de l'accord. Sur le Connect comme sur le Smart : c'est le geste qui compte, pas la mesure.
+        if (wire.temperatureLevel > 0) job?.let { if (it.spec.hotBlendConfirmed) it.spec = it.spec.copy(hotBlendConfirmed = false) }
         if (wire.isRest) {
             if (stopSinceMs == null) stopSinceMs = now
         } else {
@@ -1000,16 +1005,19 @@ class MachineController(
         val now = clock.nowMs()
         val j = job ?: return Verdict.refuse("idle", tr("Aucun programme"))
         if (j.state != JobState.PAUSED) return Verdict.refuse("state", tr("Le programme n'est pas en pause"))
-        if (hotBlendConfirmed && !j.spec.hotBlendConfirmed) j.spec = j.spec.copy(hotBlendConfirmed = true)
+        // L'accord ne s'écrit dans la tâche qu'**une fois la reprise acceptée** (MAC-N5, MAC-B3) : écrit avant,
+        // un refus pour une autre raison (couvercle, liaison) le laissait acquis pour la reprise suivante.
+        val confirmed = j.spec.hotBlendConfirmed || hotBlendConfirmed
         val v = ArrayList(baseChecks(now))
         if (!j.phase.setting.isRest)
-            v += SafetyPolicy.checkSetting(j.phase.setting, j.spec.kind, j.spec.accessory, heat(), j.spec.hotBlendConfirmed, codec)
+            v += SafetyPolicy.checkSetting(j.phase.setting, j.spec.kind, j.spec.accessory, heat(), confirmed, codec)
         if (j.spec.phases.any { it.setting.heated }) v += probeCheck()
         // Pas de contrôle de chauffe à vide ici, délibérément : une reprise prolonge une chauffe déjà
         // jugée à son démarrage. La reprise la plus fréquente suit une ouverture de couvercle, et refuser
         // de repartir enfermerait précisément la sauce qui a réduit sous les 150 g — le cas que la règle
         // ne doit pas tuer (cf. SafetyPolicy.checkDryHeatStart).
         if (v.isNotEmpty()) return Verdict.refuse(v)
+        if (confirmed != j.spec.hotBlendConfirmed) j.spec = j.spec.copy(hotBlendConfirmed = confirmed)
         j.state = JobState.STARTING
         j.barrier = Barrier(seq, now)
         j.waitingStop = null

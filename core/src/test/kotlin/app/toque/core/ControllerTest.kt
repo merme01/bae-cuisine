@@ -2755,4 +2755,70 @@ class ControllerTest {
         val v = b.c.turboPress()
         assertTrue(v.message, v.has(SafetyPolicy.HOT_BLEND))
     }
+
+    /** MAC-N5 : une reprise refusée (couvercle ouvert) ne laisse aucun accord acquis. */
+    @Test fun aRefusedResumeLeavesNoConsentBehind() {
+        val b = Bench().ready()
+        assertTrue(b.c.startJob(Programs.manual(5, 0, Direction.CLOCKWISE, 60_000)).ok)
+        b.step(2_000)
+        assertEquals(JobState.RUNNING.name, b.snap.jobState)
+        b.board.lidOpen = true
+        b.step(500)
+        assertEquals(JobState.PAUSED.name, b.snap.jobState)
+        val v = b.c.resume(hotBlendConfirmed = true)
+        assertFalse(v.ok)
+        assertTrue(v.message, v.has("lid"))
+        assertFalse("l'accord d'une reprise refusée n'est pas gardé", b.snap.hotBlendConfirmed)
+    }
+
+    /** Pétrir (vitesse 4) sur un bol présumé chaud demande l'accord, comme tout mixage rapide. */
+    @Test fun smartKneadingAPresumedHotBowlNeedsConsent() {
+        val b = SmartBench()
+        b.step(600)
+        val v = b.c.startJob(Programs.knead(45_000))
+        assertFalse(v.ok)
+        assertTrue(v.message, v.has(SafetyPolicy.HOT_BLEND))
+        val ok = b.c.startJob(Programs.knead(45_000).copy(hotBlendConfirmed = true))
+        assertTrue(ok.message, ok.ok)
+    }
+
+    /**
+     * **COOK-N1, côté contrôleur : un accord ne survit pas à une nouvelle chauffe.** Donné avant, il portait
+     * sur un autre contenu. Série « cuire puis mixer » confirmée au lancement : la phase de mixage qui suit
+     * la chauffe redemande l'accord.
+     */
+    @Test fun aConsentDoesNotSurviveANewHeating() {
+        val b = Bench().ready().loaded()
+        val spec = JobSpec(
+            JobKind.MANUAL, "cuire puis mixer",
+            listOf(
+                Phase(Setting(Operation.STANDARD, 1, 13, Direction.CLOCKWISE), 90_000),
+                Phase(Setting(Operation.STANDARD, 5, 0, Direction.CLOCKWISE), 10_000),
+            ),
+            totalMs = 100_000, cyclic = false, hotBlendConfirmed = true,
+        )
+        assertTrue(b.c.startJob(spec).ok)
+        b.step(5_000)
+        assertFalse("la chauffe a effacé l'accord", b.snap.hotBlendConfirmed)
+        b.step(92_000)
+        assertTrue("${b.snap.actualTempC} °C", b.snap.actualTempC >= 60)
+        assertEquals("le mixage chaud redemande l'accord", JobState.PAUSED.name, b.snap.jobState)
+        val refused = b.c.resume()
+        assertTrue(refused.message, refused.has(SafetyPolicy.HOT_BLEND))
+        assertTrue(b.c.resume(hotBlendConfirmed = true).ok)
+        b.step(2_000)
+        assertEquals(JobState.RUNNING.name, b.snap.jobState)
+    }
+
+    /** Même règle pour un réglage modifié en cours : chauffer, puis passer en mixage rapide, redemande. */
+    @Test fun smartAnAdjustAfterHeatingNeedsAFreshConsent() {
+        val b = SmartBench()
+        b.step(600)
+        assertTrue(b.c.startJob(Programs.manual(2, 13, Direction.CLOCKWISE, 60_000, hotBlendConfirmed = true)).ok)
+        b.step(5_000)
+        val v = b.c.adjust(speed = 5, temperatureLevel = 0, hotBlendConfirmed = b.c.snapshot().hotBlendConfirmed)
+        assertFalse(v.ok)
+        assertTrue(v.message, v.has(SafetyPolicy.HOT_BLEND))
+        assertTrue(b.c.adjust(speed = 5, temperatureLevel = 0, hotBlendConfirmed = true).ok)
+    }
 }
