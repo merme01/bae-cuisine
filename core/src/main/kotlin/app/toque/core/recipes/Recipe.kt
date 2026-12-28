@@ -86,9 +86,12 @@ data class StepMachine(
                 if (reverse) Direction.COUNTER_CLOCKWISE else Direction.CLOCKWISE,
                 ms, accessory, hotBlendConfirmed, label,
             )
-            StepProgram.KNEAD -> Programs.knead(ms).copy(label = label)
-            StepProgram.STEAM -> Programs.steam(ms).copy(label = label)
-            StepProgram.TOAST -> Programs.toast(ms).copy(label = label)
+            // L'accord suit aussi les programmes : Pétrir tourne à la vitesse 4, que la règle du mixage
+            // chaud couvre. Sans lui, Reprendre sur une étape Pétrir « contenu chaud » reposait la même
+            // question à chaque appui.
+            StepProgram.KNEAD -> Programs.knead(ms).copy(label = label, hotBlendConfirmed = hotBlendConfirmed)
+            StepProgram.STEAM -> Programs.steam(ms).copy(label = label, hotBlendConfirmed = hotBlendConfirmed)
+            StepProgram.TOAST -> Programs.toast(ms).copy(label = label, hotBlendConfirmed = hotBlendConfirmed)
             StepProgram.TURBO -> null
         }
     }

@@ -366,6 +366,7 @@
   "Couvercle ouvert : pause": "Lid open: paused",
   "Couvercle ouvert : pause.": "Lid open: paused.",
   "Couvercle ouvert : reprise annulée.": "Lid open: resume cancelled.",
+  "Couvercle ouvert : reprise retenue. Ferme-le, puis touche Reprendre.": "Lid open: restart held. Close it, then tap Resume.",
   "Crabe": "Crab",
   "Crevette": "Prawn",
   "Crème": "Cream",
@@ -432,6 +433,7 @@
   "Effacer": "Clear",
   "Effacer le journal ?": "Clear the log?",
   "Emmental": "Emmental",
+  "En attente : touche Reprendre pour lancer l'étape.": "On hold: tap Resume to start the step.",
   "En chauffe, vitesse %d maximum": "When heating, speed %d maximum",
   "En cours": "Running",
   "En cours · phase %d/%d": "Running · phase %d/%d",
@@ -1213,7 +1215,8 @@
   "Contenu chaud (au moins %d °C) : confirmez le mixage à vitesse %d": "Hot contents (at least %d °C): confirm blending at speed %d",
   "Turbo interdit : contenu à %d °C (≥ %d °C)": "Turbo not allowed: contents at %d °C (≥ %d °C)",
   "Turbo limité à %d s par appui": "Turbo limited to %d s per press",
-  "Turbo refusé : contenu à %d °C (60 °C maximum).": "Turbo refused: contents at %d °C (60 °C maximum).",
+  "Turbo refusé : contenu à %d °C (60 °C maximum). Attends qu'il refroidisse, puis touche Reprendre.": "Turbo refused: contents at %d °C (60 °C maximum). Wait for it to cool, then tap Resume.",
+  "Turbo refusé : contenu à au moins %d °C (60 °C maximum). Vide le bol ou attends qu'il refroidisse, puis touche Reprendre.": "Turbo refused: contents at least %d °C (60 °C maximum). Empty the bowl or wait for it to cool, then tap Resume.",
   "Turbo refusé : le contenu est encore à %d °C (60 °C maximum).": "Turbo refused: contents are still at %d °C (60 °C maximum).",
   "Turbo sans chauffe uniquement": "Turbo only without heating",
   "Turc": "Turkish",
@@ -1345,6 +1348,7 @@
   "le moteur ne s'arrête pas entre deux coups de Turbo": "the motor is not stopping between Turbo pulses",
   "le robot fait presque tout": "mostly hands-free",
   "le robot n'a pas démarré l'étape": "the robot did not start the step",
+  "le robot n'a pas répondu": "the robot did not answer",
   "libre": "any",
   "léger": "light",
   "moins de 37 °C": "below 37 °C",
@@ -1469,5 +1473,6 @@
   "La lame ralentit encore : réessaie dans 2 secondes": "The blade is still slowing down: try again in 2 seconds",
   "La base moteur ne répond pas : réessaie dans un instant": "The motor base is not responding: try again in a moment",
   "Accord noté : maintiens de nouveau Turbo pour le lancer.": "Consent noted: hold Turbo again to start it.",
-  "Seconde pesée abandonnée : sans elle, le poids reste inconnu couvercle posé, donc pendant toute chauffe. Refais « Peser le bol vide » jusqu'au bout.": "Second weighing abandoned: without it the weight stays unknown with the lid on, so during any heating. Redo “Weigh the empty bowl” to the end."
+  "Seconde pesée abandonnée : sans elle, le poids reste inconnu couvercle posé, donc pendant toute chauffe. Refais « Peser le bol vide » jusqu'au bout.": "Second weighing abandoned: without it the weight stays unknown with the lid on, so during any heating. Redo “Weigh the empty bowl” to the end.",
+  "Cette recette a changé depuis la mise de côté : relance-la depuis le début.": "This recipe has changed since it was set aside: start it again from the beginning."
 }

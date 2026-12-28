@@ -366,6 +366,7 @@
   "Couvercle ouvert : pause": "Deckel offen: Pause",
   "Couvercle ouvert : pause.": "Deckel offen: Pause.",
   "Couvercle ouvert : reprise annulée.": "Deckel offen: Fortsetzen abgebrochen.",
+  "Couvercle ouvert : reprise retenue. Ferme-le, puis touche Reprendre.": "Deckel offen: Fortsetzung angehalten. Schließe ihn und tippe dann auf Fortsetzen.",
   "Crabe": "Krabbe",
   "Crevette": "Garnele",
   "Crème": "Sahne",
@@ -432,6 +433,7 @@
   "Effacer": "Löschen",
   "Effacer le journal ?": "Protokoll löschen?",
   "Emmental": "Emmentaler",
+  "En attente : touche Reprendre pour lancer l'étape.": "Angehalten: Tippe auf Fortsetzen, um den Schritt zu starten.",
   "En chauffe, vitesse %d maximum": "Beim Heizen maximal Stufe %d",
   "En cours": "Läuft",
   "En cours · phase %d/%d": "Läuft · Phase %d/%d",
@@ -1213,7 +1215,8 @@
   "Contenu chaud (au moins %d °C) : confirmez le mixage à vitesse %d": "Heißer Inhalt (mindestens %d °C): bestätige das Mixen mit Stufe %d",
   "Turbo interdit : contenu à %d °C (≥ %d °C)": "Turbo verboten: Inhalt hat %d °C (≥ %d °C)",
   "Turbo limité à %d s par appui": "Turbo auf %d s pro Tastendruck begrenzt",
-  "Turbo refusé : contenu à %d °C (60 °C maximum).": "Turbo abgelehnt: Inhalt hat %d °C (maximal 60 °C).",
+  "Turbo refusé : contenu à %d °C (60 °C maximum). Attends qu'il refroidisse, puis touche Reprendre.": "Turbo abgelehnt: Inhalt hat %d °C (maximal 60 °C). Warte, bis er abgekühlt ist, und tippe dann auf Fortsetzen.",
+  "Turbo refusé : contenu à au moins %d °C (60 °C maximum). Vide le bol ou attends qu'il refroidisse, puis touche Reprendre.": "Turbo abgelehnt: Inhalt hat mindestens %d °C (maximal 60 °C). Leere den Topf oder warte, bis er abgekühlt ist, und tippe dann auf Fortsetzen.",
   "Turbo refusé : le contenu est encore à %d °C (60 °C maximum).": "Turbo abgelehnt: Inhalt hat noch %d °C (maximal 60 °C).",
   "Turbo sans chauffe uniquement": "Turbo nur ohne Heizung",
   "Turc": "Türkisch",
@@ -1345,6 +1348,7 @@
   "le moteur ne s'arrête pas entre deux coups de Turbo": "der Motor stoppt zwischen zwei Turbo-Impulsen nicht",
   "le robot fait presque tout": "Gerät macht fast alles",
   "le robot n'a pas démarré l'étape": "das Gerät hat den Schritt nicht gestartet",
+  "le robot n'a pas répondu": "der Roboter hat nicht geantwortet",
   "libre": "frei",
   "léger": "leicht",
   "moins de 37 °C": "unter 37 °C",
@@ -1469,5 +1473,6 @@
   "La lame ralentit encore : réessaie dans 2 secondes": "Das Messer läuft noch aus: Versuche es in 2 Sekunden erneut",
   "La base moteur ne répond pas : réessaie dans un instant": "Die Motorbasis antwortet nicht: Versuche es gleich noch einmal",
   "Accord noté : maintiens de nouveau Turbo pour le lancer.": "Zustimmung gespeichert: Halte Turbo erneut gedrückt, um ihn zu starten.",
-  "Seconde pesée abandonnée : sans elle, le poids reste inconnu couvercle posé, donc pendant toute chauffe. Refais « Peser le bol vide » jusqu'au bout.": "Zweite Wägung abgebrochen: Ohne sie bleibt das Gewicht mit Deckel unbekannt, also bei jedem Erhitzen. Führe „Leere Schüssel wiegen“ noch einmal bis zum Ende aus."
+  "Seconde pesée abandonnée : sans elle, le poids reste inconnu couvercle posé, donc pendant toute chauffe. Refais « Peser le bol vide » jusqu'au bout.": "Zweite Wägung abgebrochen: Ohne sie bleibt das Gewicht mit Deckel unbekannt, also bei jedem Erhitzen. Führe „Leere Schüssel wiegen“ noch einmal bis zum Ende aus.",
+  "Cette recette a changé depuis la mise de côté : relance-la depuis le début.": "Dieses Rezept hat sich seit dem Zurückstellen geändert: Starte es von vorn."
 }
