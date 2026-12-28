@@ -194,13 +194,26 @@ class OnlineSync(private val context: Context, private val prefs: Prefs, private
         val bytes = download(url, emptyMap(), 8 * 1024 * 1024)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        if (bounds.outWidth <= 0) throw IOException(tr("image illisible"))
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw IOException(tr("image illisible"))
+        // APP-B9 : la hauteur est bornée aussi (une image très haute et étroite passait entière en mémoire,
+        // 1 Go sur ce robot) ; un OutOfMemoryError n'est pas une Exception : il est rendu en IOException ici
         var sample = 1
-        while (bounds.outWidth / (sample * 2) >= MAX_WIDTH) sample *= 2
-        var bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
-            ?: throw IOException(tr("image illisible"))
-        if (bmp.width > MAX_WIDTH) {
-            val scaled = Bitmap.createScaledBitmap(bmp, MAX_WIDTH, bmp.height * MAX_WIDTH / bmp.width, true)
+        while (bounds.outWidth / (sample * 2) >= MAX_WIDTH || bounds.outHeight / (sample * 2) >= MAX_HEIGHT) sample *= 2
+        var bmp = try {
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+        } catch (e: OutOfMemoryError) {
+            throw IOException(tr("image trop grande (%d×%d)", bounds.outWidth, bounds.outHeight))
+        } ?: throw IOException(tr("image illisible"))
+        if (bmp.width > MAX_WIDTH || bmp.height > MAX_HEIGHT) {
+            val ratio = minOf(MAX_WIDTH.toDouble() / bmp.width, MAX_HEIGHT.toDouble() / bmp.height)
+            val w = (bmp.width * ratio).toInt().coerceAtLeast(1)
+            val h = (bmp.height * ratio).toInt().coerceAtLeast(1)
+            val scaled = try {
+                Bitmap.createScaledBitmap(bmp, w, h, true)
+            } catch (e: OutOfMemoryError) {
+                bmp.recycle()
+                throw IOException(tr("image trop grande (%d×%d)", bounds.outWidth, bounds.outHeight))
+            }
             if (scaled !== bmp) bmp.recycle()
             bmp = scaled
         }
@@ -224,7 +237,7 @@ class OnlineSync(private val context: Context, private val prefs: Prefs, private
             try {
                 c.connectTimeout = 20_000
                 c.readTimeout = 30_000
-                c.setRequestProperty("User-Agent", "Toque/$version (Android; +https://github.com/Wuki60/MrCuisineVibeConnect)")
+                c.setRequestProperty("User-Agent", "BaeCuisine/$version (Android; +https://github.com/rhaiza93/bae-cuisine)")
                 for ((k, v) in headers) c.setRequestProperty(k, v)
                 val code = c.responseCode
                 if ((code == 429 || code >= 500) && attempt < 4) {
@@ -284,6 +297,7 @@ class OnlineSync(private val context: Context, private val prefs: Prefs, private
 
     companion object {
         private const val MAX_WIDTH = 800
+        private const val MAX_HEIGHT = 1600
         private val running = AtomicBoolean(false)
         private val baeRunning = AtomicBoolean(false)
     }
