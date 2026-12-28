@@ -17,8 +17,13 @@ import java.security.SecureRandom
  * l'appareil, pour survivre aux redémarrages et pouvoir le retirer ([revoke]).
  *
  * Contre la force brute : délai croissant par appareil après [FREE_FAILS] échecs (jamais de blocage net
- * qui gênerait les autres), et un nouveau code est tiré après [MAX_FAILS_PER_OPENING] échecs (la fenêtre reste
- * ouverte : un appareil hostile ne peut pas la fermer à distance).
+ * qui gênerait les autres). Le code ne change **pas** sur des échecs (WEB-N3) : tirer un nouveau code ne
+ * change rien aux chances d'un essai au hasard, et faisait changer le code affiché pendant que la personne le
+ * tapait. Les échecs de la fenêtre sont comptés ([suspectAttempts], à montrer sur le robot) ; au-delà de
+ * [MAX_FAILS_PER_OPENING], ce qu'un appareil seul ne peut atteindre en [OPEN_MS], la fenêtre se ferme.
+ *
+ * Chaque jeton garde sa date de dernière utilisation ; inutilisé pendant [EXPIRE_MS], il ne vaut plus rien et
+ * l'appareil disparaît de la liste (WEB-N5 : un jeton volé sur le Wi-Fi ne vaut pas pour toujours).
  */
 class Pairing(
     @Suppress("UNUSED_PARAMETER") limiter: RateLimiter? = null,
@@ -36,14 +41,18 @@ class Pairing(
     }
 
     /** Téléphone appairé : [id] sert à le retirer ; le jeton lui-même n'est jamais gardé. */
-    data class Device(val id: String, val name: String, val createdAt: Long)
+    data class Device(val id: String, val name: String, val createdAt: Long, val lastUsedAt: Long = createdAt)
 
-    private class Entry(val hash: String, val name: String, val createdAt: Long)
+    private class Entry(val hash: String, val name: String, val createdAt: Long, var usedAt: Long, var savedUse: Long = usedAt)
     private class Fails(var n: Int, var until: Long, var last: Long)
 
     private var openCode = ""
     private var openUntil = 0L
     private var failsThisOpening = 0
+
+    /** Codes faux reçus depuis l'ouverture de la fenêtre, tous appareils confondus (à montrer sur le robot). */
+    val suspectAttempts: Int
+        @Synchronized get() = failsThisOpening
     private val fails = HashMap<String, Fails>()
     private val entries = LinkedHashMap<String, Entry>()   // empreinte → appareil
 
@@ -95,16 +104,14 @@ class Pairing(
                 g.n++
                 g.last = now
                 if (g.n > FREE_FAILS) g.until = now + minOf(1000L shl (g.n - FREE_FAILS - 1).coerceAtMost(20), MAX_DELAY_MS)
-                if (++failsThisOpening >= MAX_FAILS_PER_OPENING) {
-                    openCode = random.nextInt(1_000_000).toString().padStart(6, '0')
-                    failsThisOpening = 0
-                    notify = true
-                }
+                // le code ne change pas (WEB-N3) ; un afflux venu de nombreuses adresses ferme la fenêtre
+                if (++failsThisOpening >= MAX_FAILS_PER_OPENING) { openCode = ""; openUntil = 0L }
+                notify = true
                 Result.Wrong
             } else {
                 fails.remove(ip)
                 val token = ByteArray(24).also { random.nextBytes(it) }.joinToString("") { "%02x".format(it.toInt() and 0xff) }
-                entries[sha256(token)] = Entry(sha256(token), deviceName(device ?: ""), now)
+                entries[sha256(token)] = Entry(sha256(token), deviceName(device ?: ""), now, now)
                 while (entries.size > MAX_DEVICES) entries.remove(entries.keys.first())
                 openCode = ""   // un appairage par ouverture
                 openUntil = 0L
@@ -117,16 +124,39 @@ class Pairing(
         return r
     }
 
-    /** « Authorization: Bearer <jeton> » d'un téléphone appairé. Recherche par empreinte : rien à comparer en clair. */
-    @Synchronized
-    fun authorized(header: String): Boolean {
-        if (!header.startsWith("Bearer ")) return false
+    /**
+     * « Authorization: Bearer <jeton> » d'un téléphone appairé. Recherche par empreinte : rien à comparer en clair.
+     * Note la dernière utilisation (écrite au plus une fois par [SAVE_USE_MS]) ; un jeton expiré est retiré.
+     */
+    fun authorized(header: String): Boolean = entryOf(header) != null
+
+    /** Entrée valide de cet en-tête (dernière utilisation mise à jour), null sinon. */
+    private fun entryOf(header: String): Entry? {
+        if (!header.startsWith("Bearer ")) return null
         val t = header.substring(7)
-        return t.isNotEmpty() && sha256(t) in entries
+        if (t.isEmpty() || t.length > 200) return null
+        val h = sha256(t)
+        var expired = false
+        val e = synchronized(this) {
+            val e = entries[h] ?: return null
+            val now = clock()
+            if (now - e.usedAt > EXPIRE_MS) { entries.remove(h); save(); expired = true; null }
+            else {
+                e.usedAt = maxOf(e.usedAt, now)
+                if (e.usedAt - e.savedUse >= SAVE_USE_MS) save()
+                e
+            }
+        }
+        if (expired) changed()
+        return e
     }
 
     @Synchronized
-    fun devices(): List<Device> = entries.values.map { Device(it.hash.take(12), displayName(it.name), it.createdAt) }
+    fun devices(): List<Device> {
+        val now = clock()
+        if (entries.values.removeAll { now - it.usedAt > EXPIRE_MS }) save()
+        return entries.values.map { Device(it.hash.take(12), displayName(it.name), it.createdAt, it.usedAt) }
+    }
 
     fun revoke(id: String) {
         val removed = synchronized(this) {
@@ -152,13 +182,16 @@ class Pairing(
             val o = (d as? Map<*, *>)?.obj() ?: continue
             val h = o["hash"] as? String ?: continue
             if (h.length != 64) continue
-            entries[h] = Entry(h, o["name"] as? String ?: "", (o["created"] as? Number)?.toLong() ?: 0L)
+            val created = (o["created"] as? Number)?.toLong() ?: 0L
+            // fichier d'avant la date d'utilisation : compté comme utilisé maintenant (pas d'expiration surprise)
+            entries[h] = Entry(h, o["name"] as? String ?: "", created, (o["used"] as? Number)?.toLong() ?: clock())
         }
     }
 
     private fun save() {
         val f = file ?: return
-        val list = entries.values.map { linkedMapOf("hash" to it.hash, "name" to it.name, "created" to it.createdAt) }
+        for (e in entries.values) e.savedUse = e.usedAt
+        val list = entries.values.map { linkedMapOf("hash" to it.hash, "name" to it.name, "created" to it.createdAt, "used" to it.usedAt) }
         try { SafeFile.write(f, Json.write(linkedMapOf("devices" to list))) } catch (_: Exception) {}
     }
 
@@ -166,7 +199,12 @@ class Pairing(
         const val OPEN_MS = 180_000L
         const val FREE_FAILS = 3
         const val MAX_DELAY_MS = 300_000L
-        const val MAX_FAILS_PER_OPENING = 20
+        /** Codes faux par ouverture, toutes adresses confondues, avant fermeture de la fenêtre. */
+        const val MAX_FAILS_PER_OPENING = 100
+        /** Jeton inutilisé pendant ce délai : retiré (180 jours). */
+        const val EXPIRE_MS = 180L * 86_400_000L
+        /** Dernière utilisation écrite sur le disque au plus une fois par jour (mémoire flash). */
+        const val SAVE_USE_MS = 86_400_000L
         const val MAX_DEVICES = 32
         /** Échecs oubliés après ce délai sans essai. */
         private const val FORGET_MS = 3_600_000L
