@@ -239,7 +239,7 @@ class RobotScreen(a: MainActivity) : Screen(a) {
 
     private fun timerSheet() {
         if (KitchenTimer.running) {
-            a.confirm(tr("Minuteur"), tr("Encore %s.", Ui.clock(KitchenTimer.remainingMs())), tr("Arrêter"), tr("Fermer"), icon = Icon.Kind.TIMER) { KitchenTimer.cancel(); refreshTimer() }
+            a.confirm(tr("Minuteur"), tr("Encore %s.", Ui.clock(KitchenTimer.remainingMs())), tr("Arrêter"), tr("Fermer"), icon = Icon.Kind.TIMER) { KitchenTimer.cancel(a); refreshTimer() }
             return
         }
         val card = Ui.card(c, 26f, Ui.SURFACE2)
@@ -258,7 +258,7 @@ class RobotScreen(a: MainActivity) : Screen(a) {
         card.addView(row, Ui.lp(Ui.MATCH, Ui.WRAP, t = 24))
         val buttons = Ui.horizontal(c)
         buttons.addView(Ui.button(c, tr("Fermer"), Ui.Style.GHOST, height = 60) { a.closeOverlay() }, LinearLayout.LayoutParams(0, Ui.WRAP, 1f).apply { rightMargin = Ui.u(12) })
-        buttons.addView(Ui.button(c, tr("Lancer"), Ui.Style.PRIMARY, Icon.Kind.PLAY, height = 60) { KitchenTimer.start(timerMin); a.closeOverlay(); refreshTimer() }, LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
+        buttons.addView(Ui.button(c, tr("Lancer"), Ui.Style.PRIMARY, Icon.Kind.PLAY, height = 60) { KitchenTimer.start(a, timerMin); a.closeOverlay(); refreshTimer() }, LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
         card.addView(buttons, Ui.lp(Ui.MATCH, Ui.WRAP, t = 26))
         a.showOverlay(card, 560)
     }

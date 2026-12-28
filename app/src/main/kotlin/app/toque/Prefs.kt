@@ -260,6 +260,25 @@ class Prefs(context: Context) {
             p.edit().putLong("lastCrashMs", v).commit()
         }
 
+    /** Minuteur de cuisine : lancé à / fin à (horloge `elapsedRealtime`), et sa durée (UI-N1). */
+    var timerStartAt: Long
+        get() = p.getLong("timerStartAt", 0)
+        set(v) {
+            p.edit().putLong("timerStartAt", v).commit()
+        }
+
+    var timerEndAt: Long
+        get() = p.getLong("timerEndAt", 0)
+        set(v) {
+            p.edit().putLong("timerEndAt", v).commit()
+        }
+
+    var timerMinutes: Int
+        get() = p.getInt("timerMinutes", 0)
+        set(v) {
+            p.edit().putInt("timerMinutes", v).commit()
+        }
+
     var welcomeDone: Boolean
         get() = p.getBoolean("welcomeDone", false)
         set(v) {
