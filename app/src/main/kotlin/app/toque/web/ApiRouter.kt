@@ -11,7 +11,7 @@ import java.util.Locale
 /**
  * Routes de l'API (contrat : docs/API-WEB.md, référence : tools/web-dev/robot-simule.js).
  * Les commandes moteur/chauffe passent par [WebBackend.command] → CookEngine → MachineController (Safety.kt) ;
- * une route que le robot ne sait pas encore traiter répond 501.
+ * une route que le robot ne traite pas répond 404.
  */
 class ApiRouter(
     private val backend: WebBackend,
@@ -109,7 +109,8 @@ class ApiRouter(
                 val id = UrlCodec.decode(p.removePrefix("/api/image/"))
                 val img = backend.image(id, req.query["s"] == "l") ?: return Response.empty(404)
                 img.redirect?.let { return Response(302).with("Location", it).with("Cache-Control", "max-age=86400") }
-                return Response(200, img.type, img.bytes ?: ByteArray(0)).with("Cache-Control", "public, max-age=31536000, immutable")
+                // pas « immutable » sous une adresse fixe : une photo remplacée par une synchro revient en un jour
+                return Response(200, img.type, img.bytes ?: ByteArray(0)).with("Cache-Control", "public, max-age=86400")
             }
             p == "/api/events" -> {
                 // refus AVANT le 200 : l'appli voit une vraie erreur et reste en interrogation au lieu d'osciller
@@ -213,10 +214,6 @@ class ApiRouter(
             j.add(lvl, if (lvl == 'I') "commande" else "refus", describeSafe(p, body) + (if (out.status >= 400) " → " + (out.error ?: "erreur ${out.status}") else ""))
             return Response.json(out.status, out.body)
         }
-        if (p in NOT_YET) {
-            j.add('A', "refus", "$p → pas encore sur le robot")
-            return Response.error(501, tr("Pas encore sur le robot : cette commande arrive avec la prochaine version."))
-        }
         return Response.error(404, tr("Inconnu"))
     }
 
@@ -264,11 +261,6 @@ class ApiRouter(
     private fun str(v: Any?): String = when (v) { null -> ""; is String -> v; else -> v.toString() }
 
     companion object {
-        /** Routes qui pilotent le robot ou modifient des données partagées : branchées à l'étape 2. */
-        val NOT_YET = setOf(
-            "/api/cook", "/api/control", "/api/manual", "/api/tare",
-            "/api/favorite", "/api/notes", "/api/settings", "/api/week", "/api/recipes", "/api/recipes/delete", "/api/ntfy-test",
-        )
         val DEFAULT_SETTINGS: Map<String, Any?> = linkedMapOf(
             "ntfy" to linkedMapOf("on" to false, "topic" to ""),
             "nutrition" to linkedMapOf("kcal" to 2000, "dinnerShare" to 35, "protein" to 0),

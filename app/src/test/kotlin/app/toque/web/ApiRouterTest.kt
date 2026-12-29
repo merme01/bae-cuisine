@@ -113,7 +113,10 @@ class ApiRouterTest {
         assertEquals(true, m["ready"]); assertEquals("ok", m["link"]); assertEquals(120L, (m["weightG"] as Number).toLong())
         assertEquals(200, req("GET", "/api/recipes/tarte%20%C3%A9").status)
         assertEquals(404, req("GET", "/api/recipes/inconnue").status)
-        assertEquals(200, req("GET", "/api/image/r1?s=l").status)
+        val img = req("GET", "/api/image/r1?s=l")
+        assertEquals(200, img.status)
+        // pas « immutable » sous une adresse fixe : une photo remplacée par une synchro revient en un jour
+        assertEquals("public, max-age=86400", img.headers["Cache-Control"])
         assertEquals(404, req("GET", "/api/image/r2").status)
         assertEquals(404, req("GET", "/api/sim").status)
         assertEquals(401, req("GET", "/api/notes").status)   // notes personnelles : téléphone appairé seulement
@@ -143,14 +146,11 @@ class ApiRouterTest {
         assertEquals(405, req("PUT", "/api/info").status)
     }
 
-    @Test fun commandsAre501OncePaired() {
+    /** Une commande que le robot ne traite pas répond 404, plus « pas encore sur le robot » (501) : elles y sont toutes. */
+    @Test fun unknownCommandsAre404OncePaired() {
         val t = pair()
-        for (p in listOf("/api/cook", "/api/control", "/api/manual", "/api/tare", "/api/favorite")) {
-            val r = req("POST", p, "{\"action\":\"stop\"}", token = t)
-            assertEquals(p, 501, r.status)
-            assertTrue((json(r)["error"] as String).contains("Pas encore sur le robot"))
-        }
-        assertEquals(404, req("POST", "/api/sim", "{\"action\":\"open\"}", token = t).status)
+        for (p in listOf("/api/cook", "/api/control", "/api/manual", "/api/tare", "/api/favorite", "/api/sim"))
+            assertEquals(p, 404, req("POST", p, "{\"action\":\"stop\"}", token = t).status)
     }
 
     @Test fun journalRoutes() {
