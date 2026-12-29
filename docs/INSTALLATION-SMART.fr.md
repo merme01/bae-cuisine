@@ -104,6 +104,9 @@ adb connect <IP du robot>:5555
 powershell -ExecutionPolicy Bypass -File tools\install-robot.ps1 -Ip <IP du robot>
 ```
 
+L'APK pris par défaut est `app\build\outputs\apk\release\app-release.apk` (à compiler d'abord) ; sinon
+ajouter `-Apk <fichier>`. Le script annonce à la fin les **deux pesées** du bol vide.
+
 ### Démarrer sur Bae, sans jamais s'enfermer
 
 L'appli de cuisson d'origine du Smart est **`com.tecpal.device.mc30`** (activité principale

@@ -1,8 +1,9 @@
-﻿# Installs Toque on the Monsieur Cuisine Connect (rooted, ADB enabled).
+﻿# Installs Bae (package app.toque) on a rooted Monsieur Cuisine, Connect or Smart, reachable by adb.
 # Usage: powershell -ExecutionPolicy Bypass -File tools\install-robot.ps1 [-Apk path.apk] [-Ip 192.168.1.x] [-Serial adb-serial]
+# Default APK: the release build (the one AGENTS.md and the in-app update talk about), not the debug one.
 # Exit code 0 when everything went through, 1 otherwise (each failure is printed).
 param(
-    [string]$Apk = "app\build\outputs\apk\debug\app-debug.apk",
+    [string]$Apk = "app\build\outputs\apk\release\app-release.apk",
     [string]$Ip = "",
     [string]$Serial = "",
     # adb to use (toque-setup.ps1 gives its own: a second adb version would restart the server and add noise)
@@ -14,7 +15,7 @@ if ($adb -eq "" -or -not (Test-Path $adb)) {
     $adb = Join-Path $env:LOCALAPPDATA "Android\Sdk\platform-tools\adb.exe"
     if (-not (Test-Path $adb)) { $adb = "adb" }
 }
-if (-not (Test-Path $Apk)) { Write-Host "APK not found: $Apk (Build > Build APK in Android Studio, or download it from GitHub Releases)"; exit 1 }
+if (-not (Test-Path $Apk)) { Write-Host "APK not found: $Apk (build it: gradlew :app:assembleRelease, or pass -Apk <file>)"; exit 1 }
 if ($Ip -ne "") {
     & $adb connect "${Ip}:5555" | Out-Host
     if ($Serial -eq "") { $Serial = "${Ip}:5555" }
@@ -82,6 +83,12 @@ if ($canSetHome) {
     # True on a Connect: SyncService brings Bae to the front at boot (Prefs.bootLaunch), and the
     # Startup section cannot read or write the home app on Android 6.
     Write-Host "  2. Toque now opens by itself when the robot starts (the Startup section does not apply to this robot)."
+}
+if ($stock -eq "com.tecpal.device.mc30") {
+    Write-Host "  (Smart) Robot > Entretien > 'Peser le bol vide': TWO weighings, EMPTY bowl in place, first with"
+    Write-Host "          the lid OFF, then with the lid on and locked, cap included (Bae chains the second one:"
+    Write-Host "          do not stop at the first). Required: the scale weighs the bowl and its lid too. Until"
+    Write-Host "          both are done the scale shows '-' and the phone app refuses to heat."
 }
 Write-Host "  3. Settings > Lidl recipes > Sync."
 Write-Host "Android settings stay two taps away: Settings > Android."
