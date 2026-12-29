@@ -1494,5 +1494,9 @@
   "Éteint": "Off",
   "Intensité au repos": "Brightness at rest",
   "Seule la lumière au repos se choisit : bol chaud, alerte, à toi, tourne et c'est prêt gardent leurs couleurs, pour qu'on les reconnaisse toujours.": "Only the resting light can be chosen: hot bowl, alert, your turn, running and ready keep their colours, so they are always recognised.",
-  "L'anneau reste rouge tant que le bol est chaud (60 °C ou plus) : la couleur choisie revient quand il a refroidi.": "The ring stays red while the bowl is hot (60 °C or more): the chosen colour comes back once it has cooled."
+  "L'anneau reste rouge tant que le bol est peut-être chaud. S'il ne l'est pas : Robot › Entretien › « Le bol n'est pas chaud ».": "The ring stays red while the bowl may be hot. If it is not: Robot › Care & cleaning › “The bowl is not hot”.",
+  "Soleil": "Sun",
+  "Vert": "Green",
+  "Blanc": "White",
+  "Blanc pulsé : tourne. Orange à rouge : chauffe. Jaune : à toi. Vert : c'est prêt. Pesée : du blanc au vert, rouge si trop. Éclats blancs : 10 dernières secondes ; quatre éclats rapides : commande du téléphone. Rouge fixe : bol chaud. Rouge clignotant : alerte.": "Pulsing white: spinning. Orange to red: heating. Yellow: your turn. Green: ready. Weighing: white to green, red if over. White flashes: last 10 seconds; four quick flashes: phone command. Solid red: hot bowl. Flashing red: alert."
 }

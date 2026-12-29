@@ -124,4 +124,63 @@ class LedLogicTest {
         assertEquals(10, app.toque.core.machine.RingTheme(app.toque.core.machine.IdleColor.MINT, -5).level)
         assertEquals(100, app.toque.core.machine.RingTheme(app.toque.core.machine.IdleColor.MINT, 500).level)
     }
+
+    // ---- anneau du Smart : rouge, vert très fort, blanc à la place du bleu (vu sur le robot le 29/12) ----
+
+    private val rgw = app.toque.core.machine.RingLeds.RGW
+    private fun rgb(r: Int, g: Int, b: Int) = app.toque.core.machine.Rgb(r, g, b)
+    private fun theme(c: app.toque.core.machine.IdleColor, level: Int = 100) = app.toque.core.machine.RingTheme(c, level)
+
+    @Test fun onTheSmartTheIdleColoursAreTheValuesSeenRightOnTheRobot() {
+        val seen = mapOf(
+            app.toque.core.machine.IdleColor.EMBER to rgb(255, 2, 0),   // orange foncé
+            app.toque.core.machine.IdleColor.SUN to rgb(255, 30, 0),    // jaune
+            app.toque.core.machine.IdleColor.PINK to rgb(255, 0, 25),   // rose léger
+            app.toque.core.machine.IdleColor.GREEN to rgb(0, 255, 0),
+            app.toque.core.machine.IdleColor.MINT to rgb(0, 255, 60),   // blanc-vert
+            app.toque.core.machine.IdleColor.WHITE to rgb(255, 12, 50)) // blanc
+        for ((c, v) in seen) assertEquals("$c", v, LedLogic.color(LedMode.IDLE, 20, 0, 0.0, hot = false, theme = theme(c), leds = rgw))
+    }
+
+    @Test fun onTheSmartOnlyShowableColoursAreOfferedAndAnImpossibleOneFallsBackToEmber() {
+        val p = app.toque.core.machine.IdleColor.palette(rgw)
+        assertTrue(p.none { it.rgw == null })
+        assertTrue(app.toque.core.machine.IdleColor.NIGHT_BLUE !in p && app.toque.core.machine.IdleColor.VIOLET !in p)
+        assertEquals(8, p.size)
+        assertEquals(LedLogic.color(LedMode.IDLE, 20, 0, 0.0, hot = false, theme = theme(app.toque.core.machine.IdleColor.EMBER), leds = rgw),
+            LedLogic.color(LedMode.IDLE, 20, 0, 0.0, hot = false, theme = theme(app.toque.core.machine.IdleColor.VIOLET), leds = rgw))
+        // le Connect garde sa palette et ses couleurs
+        assertEquals(listOf("EMBER", "NIGHT_BLUE", "MINT", "VIOLET", "PINK", "WARM_WHITE", "RAINBOW", "OFF"),
+            app.toque.core.machine.IdleColor.palette(app.toque.core.machine.RingLeds.RGB).map { it.name })
+        assertEquals(app.toque.core.machine.RingLeds.RGW, app.toque.core.machine.RingLeds.of(app.toque.core.machine.BoardModel.SMART))
+        assertEquals(app.toque.core.machine.RingLeds.RGB, app.toque.core.machine.RingLeds.of(app.toque.core.machine.BoardModel.CONNECT))
+        assertEquals(app.toque.core.machine.RingLeds.RGB, app.toque.core.machine.RingLeds.of(null))
+    }
+
+    @Test fun aLowIntensityKeepsTheHueOnTheSmart() {
+        // braise à 10 % : le vert 2 ne doit pas tomber à 0 (sinon rouge pur)
+        val c = LedLogic.color(LedMode.IDLE, 20, 0, 0.0, hot = false, theme = theme(app.toque.core.machine.IdleColor.EMBER, 10), leds = rgw)
+        assertEquals(rgb(26, 1, 0), c)
+    }
+
+    @Test fun wantedColoursAreConvertedForTheSmartRingAsMeasured() {
+        assertEquals(rgb(255, 0, 0), LedLogic.toRgw(rgb(255, 0, 0)))
+        assertEquals(rgb(255, 31, 0), LedLogic.toRgw(rgb(255, 255, 0)))   // jaune : vert 30 vu jaune
+        assertEquals(rgb(255, 6, 0), LedLogic.toRgw(rgb(255, 120, 0)))    // orange : vert 4 à 7 vu orange
+        assertEquals(rgb(0, 255, 0), LedLogic.toRgw(rgb(0, 255, 0)))
+        assertEquals(rgb(0, 0, 255), LedLogic.toRgw(rgb(0, 0, 255)))      // le bleu devient le blanc
+        assertEquals(rgb(255, 12, 51), LedLogic.toRgw(rgb(255, 255, 255))) // blanc : 255,12,50 vu blanc
+        assertEquals(rgb(255, 0, 25), LedLogic.toRgw(rgb(255, 0, 255)))   // magenta : rose léger, vu sur le robot
+        assertEquals(rgb(0, 0, 0), LedLogic.toRgw(rgb(0, 0, 0)))
+        // « à toi » (ambre) ne sort plus vert : le vert reste sous le seuil du jaune
+        val yourTurn = LedLogic.color(LedMode.YOUR_TURN, 20, 250, 0.0, hot = false, leds = rgw)
+        assertTrue("$yourTurn", yourTurn.g in 1..31 && yourTurn.r > 5 * yourTurn.g)
+        // bol chaud au repos : le même rouge sur les deux anneaux
+        assertEquals(LedLogic.color(LedMode.IDLE, 20, 0, 0.0, hot = true),
+            LedLogic.color(LedMode.IDLE, 20, 0, 0.0, hot = true, theme = theme(app.toque.core.machine.IdleColor.MINT), leds = rgw))
+        // l'arc-en-ciel tourne aussi sur le Smart
+        val rb = theme(app.toque.core.machine.IdleColor.RAINBOW)
+        assertTrue(LedLogic.color(LedMode.IDLE, 20, 0, 0.0, hot = false, theme = rb, leds = rgw) !=
+            LedLogic.color(LedMode.IDLE, 20, app.toque.core.machine.RingTheme.RAINBOW_MS / 3, 0.0, hot = false, theme = rb, leds = rgw))
+    }
 }

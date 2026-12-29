@@ -1494,5 +1494,9 @@
   "Éteint": "Aus",
   "Intensité au repos": "Helligkeit im Ruhezustand",
   "Seule la lumière au repos se choisit : bol chaud, alerte, à toi, tourne et c'est prêt gardent leurs couleurs, pour qu'on les reconnaisse toujours.": "Nur das Licht im Ruhezustand ist wählbar: heiße Schüssel, Alarm, du bist dran, läuft und fertig behalten ihre Farben, damit man sie immer erkennt.",
-  "L'anneau reste rouge tant que le bol est chaud (60 °C ou plus) : la couleur choisie revient quand il a refroidi.": "Der Ring bleibt rot, solange der Topf heiß ist (60 °C oder mehr): Die gewählte Farbe kehrt zurück, sobald er abgekühlt ist."
+  "L'anneau reste rouge tant que le bol est peut-être chaud. S'il ne l'est pas : Robot › Entretien › « Le bol n'est pas chaud ».": "Der Ring bleibt rot, solange die Schüssel heiß sein könnte. Wenn nicht: Gerät › Pflege & Reinigung › „Der Topf ist nicht heiß“.",
+  "Soleil": "Sonne",
+  "Vert": "Grün",
+  "Blanc": "Weiß",
+  "Blanc pulsé : tourne. Orange à rouge : chauffe. Jaune : à toi. Vert : c'est prêt. Pesée : du blanc au vert, rouge si trop. Éclats blancs : 10 dernières secondes ; quatre éclats rapides : commande du téléphone. Rouge fixe : bol chaud. Rouge clignotant : alerte.": "Pulsierendes Weiß: dreht. Orange bis Rot: heizt. Gelb: du bist dran. Grün: fertig. Wiegen: Weiß bis Grün, Rot bei Übergewicht. Weißes Blinken: letzte 10 Sek.; vier schnelle Blitze: Smartphone-Befehl. Dauerrot: heißer Topf. Rotes Blinken: Alarm."
 }

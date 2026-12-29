@@ -1,6 +1,7 @@
 package app.toque.core.machine
 
 import kotlin.math.PI
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -8,17 +9,57 @@ import kotlin.math.sin
 data class Rgb(val r: Int, val g: Int, val b: Int)
 
 /**
+ * Ce que sont vraiment les trois LED d'un anneau : les fichiers s'appellent toujours `red`, `green`, `blue`.
+ *
+ * - [RGB] : rouge, vert, bleu ; la couleur part telle quelle (Connect, jamais mesuré).
+ * - [RGW] : le **Smart**, mesuré à l'œil sur le robot de référence le 29/12/2026. La LED `blue` éclaire en
+ *   **blanc** (froid) : aucun bleu, aucun violet n'est possible. La verte est bien plus forte que la rouge :
+ *   rouge 255 + vert 4 donne de l'orange, + vert 30 du jaune, + vert 120 du vert. Et le blanc écrase le
+ *   reste : rouge 255 + vert 12 + blanc 50 se voit blanc, rouge 255 + blanc 25 rose léger. Le pilote fait
+ *   bien des dégradés (rouge 10 : rouge foncé). Envoyées comme sur un écran, les couleurs sortaient
+ *   vertes ou blanches (braise jaune, bleu nuit bleu clair, blanc chaud vert).
+ */
+enum class RingLeds {
+    RGB, RGW;
+
+    companion object {
+        fun of(model: BoardModel?): RingLeds = if (model == BoardModel.SMART) RGW else RGB
+    }
+}
+
+/**
  * Couleur de l'anneau **au repos**, choisie par la personne (Réglages › Sons et lumière). Seul le repos se
  * personnalise : les couleurs qui disent quelque chose (bol chaud, alerte, à toi, tourne…) restent fixes,
  * pour qu'on les reconnaisse toujours.
+ *
+ * [rgb] : la teinte voulue (pastille, anneau [RingLeds.RGB]). [rgw] : ce qu'on écrit sur un anneau
+ * [RingLeds.RGW], valeur **vue juste** sur le Smart le 29/12 ; `null` : impossible sur cet anneau.
  */
-enum class IdleColor(val rgb: Rgb) {
-    EMBER(Rgb(255, 70, 0)), NIGHT_BLUE(Rgb(20, 60, 255)), MINT(Rgb(0, 255, 140)), VIOLET(Rgb(150, 0, 255)),
-    PINK(Rgb(255, 40, 150)), WARM_WHITE(Rgb(255, 190, 120)), RAINBOW(Rgb(255, 0, 0)), OFF(Rgb(0, 0, 0));
+enum class IdleColor(val rgb: Rgb, val rgw: Rgb?) {
+    EMBER(Rgb(255, 70, 0), Rgb(255, 2, 0)),
+    SUN(Rgb(255, 200, 0), Rgb(255, 30, 0)),
+    NIGHT_BLUE(Rgb(20, 60, 255), null),
+    MINT(Rgb(0, 255, 140), Rgb(0, 255, 60)),
+    GREEN(Rgb(0, 220, 40), Rgb(0, 255, 0)),
+    VIOLET(Rgb(150, 0, 255), null),
+    PINK(Rgb(255, 40, 150), Rgb(255, 0, 25)),
+    WARM_WHITE(Rgb(255, 190, 120), null),
+    WHITE(Rgb(240, 240, 240), Rgb(255, 12, 50)),
+    RAINBOW(Rgb(255, 0, 0), Rgb(255, 0, 0)),
+    OFF(Rgb(0, 0, 0), Rgb(0, 0, 0));
 
     companion object {
         /** Lu dans les réglages ; inconnu ou absent : la braise d'origine. */
         fun of(name: String?): IdleColor = values().firstOrNull { it.name == name } ?: EMBER
+
+        /** Les pastilles offertes : sur le Smart, seulement ce que son anneau sait montrer. */
+        fun palette(leds: RingLeds): List<IdleColor> = when (leds) {
+            RingLeds.RGB -> listOf(EMBER, NIGHT_BLUE, MINT, VIOLET, PINK, WARM_WHITE, RAINBOW, OFF)
+            RingLeds.RGW -> listOf(EMBER, SUN, PINK, GREEN, MINT, WHITE, RAINBOW, OFF)
+        }
+
+        /** Le choix tel qu'il s'applique sur [leds] : une teinte impossible là redevient la braise. */
+        fun shown(c: IdleColor, leds: RingLeds): IdleColor = if (c in palette(leds)) c else EMBER
     }
 }
 
@@ -69,7 +110,19 @@ object LedLogic {
      * un bol brûlant, en silence et sans erreur de compilation, sur une base qui n'a pas de mesure à
      * donner. Un appelant qui l'oublie doit être arrêté par le compilateur.
      */
-    fun color(m: LedMode, tempC: Int, t: Long, ratio: Double, hot: Boolean, theme: RingTheme = RingTheme.DEFAULT): Rgb = when (m) {
+    fun color(m: LedMode, tempC: Int, t: Long, ratio: Double, hot: Boolean, theme: RingTheme = RingTheme.DEFAULT,
+              leds: RingLeds = RingLeds.RGB): Rgb {
+        if (leds == RingLeds.RGB) return wanted(m, tempC, t, ratio, hot, theme)
+        // anneau du Smart : la couleur du repos choisie est une valeur vue juste sur lui ; le reste se convertit
+        if (m == LedMode.IDLE && !hot) {
+            val c = IdleColor.shown(theme.color, leds)
+            if (c != IdleColor.RAINBOW) return keep(c.rgw!!, theme.level / 100.0)
+        }
+        return toRgw(wanted(m, tempC, t, ratio, hot, theme))
+    }
+
+    /** La teinte voulue, telle qu'un écran la montrerait. */
+    private fun wanted(m: LedMode, tempC: Int, t: Long, ratio: Double, hot: Boolean, theme: RingTheme): Rgb = when (m) {
         LedMode.REFUSED -> if (t / 120 % 2 == 0L) Rgb(255, 0, 0) else Rgb(0, 0, 0)
         LedMode.WEIGHING -> weigh(ratio, t)
         LedMode.COUNTDOWN -> scale(Rgb(255, 255, 255), if (t % 1000 < 350) 1.0 else 0.12)
@@ -106,6 +159,33 @@ object LedLogic {
         m == LedMode.IDLE && measuredHot -> m
         m == LedMode.IDLE || m == LedMode.TOUCH || m == LedMode.DONE || m == LedMode.ATTENTION -> LedMode.OFF
         else -> m
+    }
+
+    /**
+     * Teinte voulue → valeurs d'un anneau [RingLeds.RGW] (Smart), d'après les mesures du 29/12 :
+     * la part grise va surtout au rouge, un peu au vert, un cinquième au blanc (255,12,50 se voit blanc) ;
+     * dans la part colorée, le bleu devient du blanc et le vert passe par une courbe (gamma 2,2), réduite à
+     * 12 % à côté du rouge ou du blanc (jaune 255,255,0 → 255,31,0 ; orange 255,120,0 → 255,6,0) ; le blanc
+     * à côté du rouge est réduit à 10 % (magenta → rose 255,0,25).
+     */
+    fun toRgw(c: Rgb): Rgb {
+        val n = minOf(c.r, c.g, c.b)
+        val r = c.r - n; val g = c.g - n; val b = c.b - n
+        val m = maxOf(r, g, b)
+        var green = n * 12 / 255.0
+        var white = n * 0.2
+        if (m > 0) {
+            val rn = r / m.toDouble(); val bn = b / m.toDouble()
+            green += m * (g / m.toDouble()).pow(2.2) * (1 - 0.88 * maxOf(rn, bn))
+            white += m * bn.pow(2.2) * (1 - 0.9 * rn)
+        }
+        return Rgb((r + n).coerceIn(0, 255), green.roundToInt().coerceIn(0, 255), white.roundToInt().coerceIn(0, 255))
+    }
+
+    /** [c] à [k] ; une composante non nulle le reste, sinon la teinte changerait à faible intensité (vert 2 → 0). */
+    private fun keep(c: Rgb, k: Double): Rgb {
+        fun one(v: Int) = if (v == 0) 0 else maxOf(1, (v * k).roundToInt())
+        return Rgb(one(c.r), one(c.g), one(c.b))
     }
 
     /**
