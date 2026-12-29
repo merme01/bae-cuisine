@@ -725,6 +725,32 @@ class CookEngineTest {
         assertTrue(x.until(3_000) { x.e.phase == CookEngine.COOKING })
     }
 
+    /**
+     * Relecture du 29/12 (MAC-B2) : un Stop sur le robot pendant « Arrêt du moteur… » termine l'étape, mais
+     * n'enchaîne jamais la suivante — rien ne repart sans Reprendre.
+     */
+    @Test fun aStopDuringTheFinalStopNeverChainsTheNextStep() {
+        val x = EngineBench()
+        assertNull(x.e.start(StepAnalysis.plan(pancake), hotBlendOk = false))
+        x.lid(true); x.pour(200); x.lid(false)
+        assertTrue(x.until(30_000) { x.e.phase == "add" && x.view()["step"] == 2 })
+        x.run(9_000)
+        x.b.board.contentWeightG += 100; x.run(2_500)
+        x.lid(true); x.lid(false)
+        assertTrue(x.until(8_000) { x.b.snap.state == JobState.RUNNING })
+        val launched = x.specs.size
+        assertTrue(x.until(15_000) { x.b.snap.state == JobState.STOPPING })
+        x.b.c.stop()
+        x.run(5_000)
+        assertEquals("aucune étape lancée après un Stop", launched, x.specs.size)
+        assertEquals(CookEngine.PAUSED, x.e.phase)
+        assertFalse(x.b.snap.motorOn)
+        assertTrue(x.view()["message"].toString(), x.view()["message"].toString().contains("Reprendre"))
+        // Reprendre lance l'étape suivante, depuis son début
+        assertNull(x.e.control("resume"))
+        assertTrue(x.until(3_000) { x.specs.size == launched + 1 })
+    }
+
     /** COOK-B16 : une réponse au démarrage qui n'arrive jamais met l'étape en pause, et coupe ce qui a pu partir. */
     @Test fun aStartWithoutAnswerPausesTheStep() {
         val ops = ArrayList<String>()

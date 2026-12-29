@@ -390,7 +390,7 @@ class CookEngine(
             JobState.FINISHED -> if (r.jobSawActive || now - r.jobAcceptedAt > START_TIMEOUT_MS) {
                 r.jobLabel = null
                 r.remaining = 0
-                next(r)
+                if (s.endedByStop) stoppedAtTheEnd(r) else next(r)
             }
             JobState.ABORTED -> if (r.jobSawActive || now - r.jobAcceptedAt > START_TIMEOUT_MS) {
                 interrupted(r, s.faultMessage.ifEmpty { s.endReason.ifEmpty { tr("arrêté") } })
@@ -403,6 +403,19 @@ class CookEngine(
     private fun next(r: Run) {
         val n = steps.getOrNull(r.step + 1)
         if (n != null && n.stop == Stop.AUTO) cook(r.step + 1) else enter(r.step + 1, true)
+    }
+
+    /**
+     * Étape finie, mais par un Stop pendant l'arrêt final (relecture du 29/12) : elle compte comme faite,
+     * et la suivante, si elle fait tourner le moteur, attend Reprendre — un Stop n'est jamais suivi d'un
+     * démarrage automatique, ni enchaîné ni après un décompte.
+     */
+    private fun stoppedAtTheEnd(r: Run) {
+        val n = steps.getOrNull(r.step + 1)
+        driver.journal('I', "cuisson", "cuisson « ${r.r.title} » : étape ${r.step + 1} arrêtée à sa fin, rien n'enchaîne")
+        if (n?.machine != null && n.stop != Stop.END && n.stop != Stop.ADD && n.stop != Stop.HAND)
+            hold(r, r.step + 1, tr("Arrêté : touche Reprendre pour lancer l'étape suivante."))
+        else enter(r.step + 1)
     }
 
     private fun interrupted(r: Run, why: String) {

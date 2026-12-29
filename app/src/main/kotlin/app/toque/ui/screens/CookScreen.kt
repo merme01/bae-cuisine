@@ -542,7 +542,9 @@ class CookScreen(a: MainActivity, private val recipe: Recipe, startStep: Int, pr
             launchedCount = 1
             if (index != finished) go(finished)
             // Étapes non réunissables en un programme (vapeur puis réglage…) : la suivante part seule.
-            val chain = a.prefs.chainSteps && continues(finished + 1)
+            // Jamais après un Stop (relecture du 29/12) : une fin sur Stop pendant « Arrêt du moteur… »
+            // compte l'étape comme faite, mais n'en lance aucune autre.
+            val chain = !e.byStop && a.prefs.chainSteps && continues(finished + 1)
             view.postDelayed({
                 if (index == finished) {
                     a.machine.clearFinished()

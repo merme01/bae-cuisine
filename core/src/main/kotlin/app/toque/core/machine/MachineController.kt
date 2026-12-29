@@ -62,7 +62,11 @@ enum class EventType {
     LID_OPENED, LID_CLOSED, FAULT, FAULT_CLEARED, LINK_CHANGED, TURBO_END,
 }
 
-data class MachineEvent(val type: EventType, val message: String)
+/**
+ * [byStop] : un [EventType.JOB_FINISHED] provoqué par un Stop pendant l'arrêt final (le temps était écoulé).
+ * C'est une fin, mais un Stop : qui enchaîne l'étape suivante ne le fait pas sur celle-ci.
+ */
+data class MachineEvent(val type: EventType, val message: String, val byStop: Boolean = false)
 
 class ControllerConfig(
     /** Âge maximal d'un échantillon pour autoriser un démarrage. */
@@ -460,6 +464,8 @@ class MachineController(
         var pauseReason: PauseReason? = null
         var pausedAt = 0L
         var endReason = ""
+        /** Fin sur Stop pendant l'arrêt final (cf. [MachineEvent.byStop]). */
+        var endedByStop = false
         var everStarted = false
 
         val phase: Phase get() = spec.phases[phaseIndex]
@@ -1064,9 +1070,12 @@ class MachineController(
         } else if (j.state == JobState.STOPPING) {
             // Le temps était écoulé : c'est une fin, et elle se dit comme une fin (MAC-B2) — sans cet
             // évènement, un écran qui attend JOB_FINISHED pour passer à l'étape suivante restait bloqué.
+            // Mais c'est aussi un Stop : l'évènement et l'état le disent, pour que rien n'enchaîne l'étape
+            // suivante (relecture du 29/12) — un ordre d'arrêt ne doit jamais être suivi d'un démarrage.
             j.state = JobState.FINISHED
-            j.endReason = tr("Terminé")
-            emit(EventType.JOB_FINISHED, j.spec.label)
+            j.endReason = tr("Arrêté")
+            j.endedByStop = true
+            emit(EventType.JOB_FINISHED, j.spec.label, byStop = true)
         }
         return Verdict.OK
     }
@@ -1575,10 +1584,10 @@ class MachineController(
         emit(EventType.LINK_CHANGED, state.label)
     }
 
-    private fun emit(type: EventType, message: String) {
+    private fun emit(type: EventType, message: String, byStop: Boolean = false) {
         val l = listener ?: return
         try {
-            l(MachineEvent(type, message))
+            l(MachineEvent(type, message, byStop))
         } catch (_: Throwable) {
         }
     }
@@ -1650,6 +1659,7 @@ class MachineController(
             jobState = j?.state?.name ?: "",
             pauseReason = j?.pauseReason?.name ?: "",
             endReason = j?.endReason ?: "",
+            endedByStop = j?.endedByStop == true,
             phaseIndex = j?.phaseIndex ?: 0,
             phaseCount = j?.spec?.phases?.size ?: 0,
             elapsedMs = j?.totalElapsed ?: 0,

@@ -183,9 +183,10 @@ class MachineService : Service() {
         m.data = Bundle().apply {
             putString("type", e.type.name)
             putString("message", e.message)
+            putBoolean("byStop", e.byStop)
         }
         send(m)
-        log.write("évènement", "${e.type} ${e.message}")
+        log.write("évènement", "${e.type} ${e.message}" + if (e.byStop) " (sur Stop)" else "")
     }
 
     private fun send(template: Message) {

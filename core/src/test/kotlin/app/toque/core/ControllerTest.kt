@@ -22,6 +22,7 @@ import app.toque.core.machine.Programs
 import app.toque.core.machine.SafetyPolicy
 import app.toque.core.machine.Setting
 import app.toque.core.machine.SimBoard
+import app.toque.core.machine.Snapshot
 import app.toque.core.protocol.BoardCodec
 import app.toque.core.protocol.ConnectCodec
 import app.toque.core.protocol.Direction
@@ -2860,6 +2861,37 @@ class ControllerTest {
         b.c.stop()
         assertEquals(JobState.FINISHED.name, b.snap.jobState)
         assertTrue("${b.events}", b.events.any { it.type == EventType.JOB_FINISHED })
+    }
+
+    /**
+     * Relecture du 29/12 : la fin annoncée par un Stop pendant l'arrêt final se distingue d'une fin naturelle,
+     * dans l'évènement comme dans l'état publié — un écran qui enchaîne l'étape suivante ne doit pas relancer
+     * le moteur après un Stop.
+     */
+    @Test fun aStopDuringTheFinalStopIsMarkedAsAStop() {
+        val b = Bench().ready()
+        assertTrue(b.c.startJob(Programs.manual(2, 0, Direction.CLOCKWISE, 2_000)).ok)
+        assertTrue((0 until 100).any { b.step(100); b.snap.jobState == JobState.STOPPING.name })
+        b.events.clear()
+        b.c.stop()
+        val fin = b.events.single { it.type == EventType.JOB_FINISHED }
+        assertTrue(fin.byStop)
+        assertTrue(b.snap.endedByStop)
+        b.step(3_000)
+        assertTrue("toujours une fin sur Stop", b.snap.endedByStop)
+        assertTrue(Snapshot.fromMap(b.snap.toMap()).endedByStop)
+    }
+
+    @Test fun aNaturalEndIsNotMarkedAsAStop() {
+        val b = Bench().ready()
+        assertTrue(b.c.startJob(Programs.manual(2, 0, Direction.CLOCKWISE, 2_000)).ok)
+        assertTrue((0 until 200).any { b.step(100); b.snap.jobState == JobState.FINISHED.name })
+        val fin = b.events.single { it.type == EventType.JOB_FINISHED }
+        assertFalse(fin.byStop)
+        assertFalse(b.snap.endedByStop)
+        // un nouveau programme repart d'un état propre
+        b.c.clearFinished()
+        assertFalse(b.snap.endedByStop)
     }
 
     /**

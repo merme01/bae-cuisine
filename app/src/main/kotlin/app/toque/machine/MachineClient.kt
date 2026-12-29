@@ -44,7 +44,7 @@ class MachineClient(private val context: Context) {
             Ipc.EVENT -> {
                 val type = try { EventType.valueOf(msg.data.getString("type") ?: "") } catch (_: Exception) { null }
                 if (type != null) {
-                    val e = MachineEvent(type, msg.data.getString("message") ?: "")
+                    val e = MachineEvent(type, msg.data.getString("message") ?: "", msg.data.getBoolean("byStop", false))
                     for (l in ArrayList(eventListeners)) l(e)
                 }
             }
