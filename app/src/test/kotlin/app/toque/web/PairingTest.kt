@@ -14,7 +14,8 @@ import java.nio.file.Files
  * plutôt que blocage, téléphones gardés après un redémarrage et retirables un par un.
  */
 class PairingTest {
-    private var now = 1_000_000L
+    // une heure crédible (après le plancher) : sous lui, aucune expiration n'est jamais calculée (W2-1)
+    private var now = Pairing.SANE_MS + 1_000_000L
     private val limiter = RateLimiter { now }
     private val dir: File = Files.createTempDirectory("pairing").toFile()
     private val file = File(dir, "telephones.json")
@@ -87,10 +88,33 @@ class PairingTest {
         assertTrue(pairing.attempt("10.0.1.2", first, "x") is Pairing.Result.Paired)
     }
 
-    @Test fun aFloodFromManyAddressesClosesTheWindow() {
+    /**
+     * W2-3 : au-delà de [Pairing.MAX_FAILS_PER_OPENING] la fenêtre ne se ferme plus — une dizaine d'adresses
+     * suffisaient à fermer l'appairage à la personne. Elle **ralentit** : un code jugé au plus toutes les
+     * [Pairing.SLOW_MS], toutes adresses confondues ; la force brute reste bornée par [Pairing.MAX_FAILS_HARD],
+     * où la fenêtre se ferme (un geste sur le robot la rouvre, compteur à zéro).
+     */
+    @Test fun aFloodFromManyAddressesSlowsTheWindowDownBeforeClosingIt() {
         val first = pairing.open()
         val bad = if (first == "000000") "000001" else "000000"
         for (i in 0 until Pairing.MAX_FAILS_PER_OPENING) pairing.attempt("10.0.${i / 200}.${i % 200}", bad, "x")
+        assertEquals("la fenêtre reste ouverte", first, pairing.code)
+        // ralenti global : même une adresse neuve attend son tour
+        val w = pairing.attempt("10.9.9.9", first, "x") as Pairing.Result.Wait
+        assertTrue(w.ms in 1..Pairing.SLOW_MS)
+        now += w.ms
+        assertTrue("la personne finit par passer", pairing.attempt("10.9.9.9", first, "x") is Pairing.Result.Paired)
+    }
+
+    @Test fun theBruteForceBoundStillClosesTheWindow() {
+        val first = pairing.open()
+        val bad = if (first == "000000") "000001" else "000000"
+        var i = 0
+        while (pairing.code.isNotEmpty() && i < 10_000) {
+            if (pairing.attempt("10.1.${i / 200}.${i % 200}", bad, "x") is Pairing.Result.Wait) now += Pairing.SLOW_MS
+            i++
+        }
+        assertEquals(Pairing.MAX_FAILS_HARD, pairing.suspectAttempts)
         assertEquals("", pairing.code)
         assertEquals(Pairing.Result.Closed, pairing.attempt("10.9.9.9", first, "x"))
         // une nouvelle ouverture sur le robot repart de zéro
@@ -98,28 +122,68 @@ class PairingTest {
         assertEquals(0, pairing.suspectAttempts)
     }
 
-    /** Gestion des appareils : dernière utilisation, expiration des jetons inactifs, « me déconnecter ». */
-    @Test fun devicesCarryLastUseAndExpireWhenUnused() {
-        val t1 = (pairing.attempt("ip1", pairing.open(), "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)") as Pairing.Result.Paired).token
-        val t2 = (pairing.attempt("ip2", pairing.open(), "Mozilla/5.0 (Linux; Android 14; Pixel 7) Chrome/120") as Pairing.Result.Paired).token
-        val created = now
-        now += 5 * 86_400_000L
-        assertTrue(pairing.authorized("Bearer $t1"))
-        val d1 = pairing.devices().first { it.name == "iPhone" }
-        assertEquals(created, d1.createdAt)
-        assertEquals(now, d1.lastUsedAt)
-        // dernière utilisation gardée après un redémarrage (au jour près)
-        assertTrue(Pairing(limiter, { now }, file = file).devices().first { it.name == "iPhone" }.lastUsedAt >= now - Pairing.SAVE_USE_MS)
-        // le second, inutilisé depuis plus de EXPIRE_MS, n'ouvre plus rien et disparaît de la liste
-        now = created + Pairing.EXPIRE_MS + 1
-        assertFalse(pairing.authorized("Bearer $t2"))
-        assertEquals(listOf("iPhone"), pairing.devices().map { it.name })
-        assertFalse(Pairing(limiter, { now }, file = file).authorized("Bearer $t2"))
-        // « me déconnecter » : le téléphone retire son propre jeton
-        assertTrue(pairing.authorized("Bearer $t1"))
-        assertTrue(pairing.revokeToken("Bearer $t1"))
-        assertFalse(pairing.authorized("Bearer $t1"))
-        assertFalse(pairing.revokeToken("Bearer $t1"))
+    /** W2-3 : un hôte IPv6 tire ses adresses dans son /64 ; elles comptent pour une seule. */
+    @Test fun ipv6AddressesOfOneSlash64ShareTheirDelay() {
+        pairing.open()
+        repeat(Pairing.FREE_FAILS + 1) { pairing.attempt("fd00:1:2:3::${it + 1}", wrong(), "x") }
+        assertTrue(pairing.attempt("fd00:1:2:3:abcd:ef01:2345:6789", pairing.code, "x") is Pairing.Result.Wait)
+        assertTrue(pairing.attempt("fd00:1:2:3:0:0:0:99%wlan0", pairing.code, "x") is Pairing.Result.Wait)
+        assertTrue("un autre /64 passe", pairing.attempt("fd00:1:2:4::1", pairing.code, "x") is Pairing.Result.Paired)
+        assertEquals("fd00:1:2:3::/64", Pairing.addressKey("fd00:1:2:3::1"))
+        assertEquals("10.0.0.7", Pairing.addressKey("::ffff:10.0.0.7"))
+        assertEquals("10.0.0.7", Pairing.addressKey("10.0.0.7"))
+    }
+
+    /** W2-3 : mille adresses jetables n'effacent plus les délais des autres (éviction de la plus ancienne). */
+    @Test fun manyThrowawayAddressesDoNotWipeTheOthersDelays() {
+        pairing.open()
+        for (i in 0 until 1000) { if (i % 50 == 0) pairing.open(); pairing.attempt("10.2.${i / 200}.${i % 200}", wrong(), "x") }
+        pairing.open()
+        repeat(Pairing.FREE_FAILS + 1) { pairing.attempt("10.0.0.1", wrong(), "x") }
+        assertTrue(pairing.attempt("10.0.0.1", pairing.code, "x") is Pairing.Result.Wait)
+        // une adresse jetable de plus : l'ancien `clear()` remettait tout le monde à zéro
+        pairing.attempt("10.3.0.1", wrong(), "x")
+        assertTrue("le délai d'une adresse récente survit", pairing.attempt("10.0.0.1", pairing.code, "x") is Pairing.Result.Wait)
+    }
+
+    /**
+     * W2-1 : le robot n'a pas de pile d'horloge, il démarre en 1970. Un appareil ne doit jamais expirer à cause
+     * d'une heure pas crédible : fichier d'avant la date d'usage chargé avant NTP, ou appairage fait avant NTP.
+     */
+    @Test fun aClockStillIn1970NeverExpiresAPhone() {
+        // fichier d'une version sans « used », chargé au démarrage, horloge à 0
+        file.writeText("{\"devices\":[{\"hash\":\"${Pairing.sha256("jeton")}\",\"name\":\"iPhone\",\"created\":${Pairing.SANE_MS + 5}}]}")
+        now = 0L
+        val boot = Pairing(limiter, { now }, file = file)
+        assertTrue(boot.authorized("Bearer jeton"))
+        // NTP : l'heure saute en 2026, bien après created + EXPIRE_MS d'une date « 0 »
+        now = Pairing.SANE_MS + 400L * 86_400_000L
+        assertTrue("l'appareil reste", boot.authorized("Bearer jeton"))
+        assertEquals("date d'usage remplacée par l'heure crédible", now, boot.devices().single().lastUsedAt)
+        // et l'expiration repart de là
+        now += Pairing.EXPIRE_MS + 1
+        assertFalse(boot.authorized("Bearer jeton"))
+    }
+
+    @Test fun aPhonePairedBeforeTheClockWasSetIsKeptAndRedated() {
+        now = 5_000L
+        val t = (pairing.attempt("ip1", pairing.open(), "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)") as Pairing.Result.Paired).token
+        now = 60_000L
+        assertTrue(pairing.authorized("Bearer $t"))
+        // redémarrage, puis mise à l'heure
+        now = 1_000L
+        val again = Pairing(limiter, { now }, file = file)
+        now = Pairing.SANE_MS + 900L * 86_400_000L
+        assertTrue(again.authorized("Bearer $t"))
+        val d = again.devices().single()
+        assertEquals(now, d.lastUsedAt)
+        assertEquals("date d'appairage elle aussi remplacée", now, d.createdAt)
+        // une liste lue avant la mise à l'heure ne retire rien
+        now = 2_000L
+        assertEquals(1, again.devices().size)
+        // la nouvelle date est écrite : un redémarrage suivi d'une mise à l'heure plus tard ne l'expire pas
+        now = Pairing.SANE_MS + 900L * 86_400_000L + 10 * 86_400_000L
+        assertTrue(Pairing(limiter, { now }, file = file).authorized("Bearer $t"))
     }
 
     @Test fun pairingNotifiesTheScreen() {

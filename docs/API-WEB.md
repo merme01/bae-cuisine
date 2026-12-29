@@ -34,7 +34,7 @@ de fin), `stopped`. Autres champs : `step`, `steps`, `text`, `setting`, `remaini
 
 | Requête | Effet |
 |---|---|
-| `POST /api/pair {code, device}` | code à 6 chiffres affiché sur le robot quand l'appairage y est ouvert → `{token}` ; 403 si code faux ou appairage fermé, 429 « réessaie dans N s » après 3 échecs |
+| `POST /api/pair {code, device}` | code à 6 chiffres affiché sur le robot quand l'appairage y est ouvert → `{token}` ; 403 si code faux ou appairage fermé, 429 « réessaie dans N s » après 3 échecs. Le code affiché ne change pas sur des échecs. Les échecs sont suivis par adresse IPv4, ou par préfixe /64 en IPv6. Au-delà de 100 codes faux pendant une ouverture (toutes adresses confondues), la fenêtre **ralentit** (un code jugé toutes les 3 s au plus, 429 sinon) ; à 150 elle se ferme, et seul l'écran du robot la rouvre |
 | `POST /api/cook {id, hotBlendOk, scale?}` | `scale` : proportions (0,25 à 4) ; les pesées suivent, refus si le bol déborde |
 | `POST /api/cook {id, hotBlendOk}` | lance la recette ; refusé si bol absent, couvercle ouvert (première étape enchaînée), mixage chaud non autorisé |
 | `POST /api/control {action}` | `pause`, `resume`, `stop`, `added` (« c'est ajouté / fait »), `wait` (annule une reprise), `timer {minutes}`, `clear` |
