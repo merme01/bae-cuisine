@@ -47,8 +47,13 @@ object HttpParser {
     private val TOKEN = Regex("""[!#$%&'*+.^_`|~0-9A-Za-z-]+""")
 
     /** null : le client a fermé la connexion avant d'envoyer quoi que ce soit (fin normale d'un keep-alive). */
-    fun read(input: InputStream, ip: String, maxBody: Int = MAX_BODY): Request? {
-        val head = readHead(input) ?: return null
+    /**
+     * [deadlineNs] : délai total de l'en-tête, puis du corps (par défaut [HEAD_DEADLINE_NS] et [BODY_DEADLINE_NS]).
+     * Le tri du serveur saturé le raccourcit : une commande tient en un paquet.
+     */
+    fun read(input: InputStream, ip: String, maxBody: Int = MAX_BODY, deadlineNs: Long? = null): Request? {
+        val head = readHead(input, deadlineNs ?: HEAD_DEADLINE_NS) ?: return null
+        val bodyDeadlineNs = deadlineNs ?: BODY_DEADLINE_NS
         val lines = head.split('\n').map { it.removeSuffix("\r") }
         val parts = lines[0].split(' ')
         if (parts.size != 3 || !METHOD.matches(parts[0])) throw HttpError(400, "Requête invalide")
@@ -88,7 +93,7 @@ object HttpParser {
             if (n < 0) throw HttpError(400, "Requête incomplète")
             got += n
             // délai TOTAL (pas seulement par lecture) : un client qui envoie au compte-gouttes ne garde pas le fil
-            if (System.nanoTime() - bodyStart > BODY_DEADLINE_NS) throw HttpError(408, "Requête trop lente")
+            if (System.nanoTime() - bodyStart > bodyDeadlineNs) throw HttpError(408, "Requête trop lente")
         }
         val q = target.indexOf('?')
         val path = if (q < 0) target else target.substring(0, q)
@@ -97,7 +102,7 @@ object HttpParser {
     }
 
     /** En-tête jusqu'à la ligne vide ; « \n » seul est accepté comme fin de ligne. */
-    private fun readHead(input: InputStream): String? {
+    private fun readHead(input: InputStream, deadlineNs: Long): String? {
         val buf = ByteArrayOutputStream(512)
         var headStart = 0L
         var last = -1
@@ -110,7 +115,7 @@ object HttpParser {
             }
             if (buf.size() == 0 && (b == '\r'.code || b == '\n'.code)) continue  // lignes vides avant la requête : tolérées
             if (buf.size() == 0) headStart = System.nanoTime()
-            else if (System.nanoTime() - headStart > HEAD_DEADLINE_NS) throw HttpError(408, "Requête trop lente")
+            else if (System.nanoTime() - headStart > deadlineNs) throw HttpError(408, "Requête trop lente")
             buf.write(b)
             if (buf.size() > MAX_HEAD) throw HttpError(431, "En-têtes trop longs")
             if (b == '\n'.code && (last == '\n'.code || (last == '\r'.code && prevLast == '\n'.code))) break
