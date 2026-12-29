@@ -19,6 +19,7 @@ import app.toque.core.i18n.I18n
 import app.toque.core.i18n.tr
 import app.toque.core.i18n.trKey
 import app.toque.core.machine.IdleColor
+import app.toque.core.machine.RingLeds
 import app.toque.core.machine.RingTheme
 import app.toque.core.machine.HomeApp
 import app.toque.core.machine.RootShell
@@ -472,7 +473,10 @@ class SettingsScreen(a: MainActivity) : Screen(a) {
         b.addView(toggle(tr("Anneau lumineux"), a.prefs.ledRing) { a.prefs.ledRing = it }, Ui.lp(t = 22))
         ringColors(b)
         autoSleep(b)
-        note(b, tr("Bleu : tourne. Orange à rouge : chauffe. Jaune : à toi. Vert : c'est prêt. Pesée : du bleu au vert, rouge si trop. Éclats blancs : 10 dernières secondes. Bleu clair : commande du téléphone. Rouge fixe : bol chaud. Rouge clignotant : alerte."))
+        // l'anneau du Smart n'a pas de bleu : sa LED « bleue » éclaire en blanc (LedLogic, RingLeds.RGW)
+        note(b, if (RingLeds.of(a.app.boardModel) == RingLeds.RGW)
+            tr("Blanc pulsé : tourne. Orange à rouge : chauffe. Jaune : à toi. Vert : c'est prêt. Pesée : du blanc au vert, rouge si trop. Éclats blancs : 10 dernières secondes ; quatre éclats rapides : commande du téléphone. Rouge fixe : bol chaud. Rouge clignotant : alerte.")
+        else tr("Bleu : tourne. Orange à rouge : chauffe. Jaune : à toi. Vert : c'est prêt. Pesée : du bleu au vert, rouge si trop. Éclats blancs : 10 dernières secondes. Bleu clair : commande du téléphone. Rouge fixe : bol chaud. Rouge clignotant : alerte."))
     }
 
     /**
@@ -481,13 +485,17 @@ class SettingsScreen(a: MainActivity) : Screen(a) {
      */
     private fun ringColors(b: LinearLayout) {
         b.addView(Ui.text(c, tr("Couleur au repos"), 16f, Ui.TEXT2), Ui.lp(t = 18, b = 4))
-        val choices = listOf(
-            IdleColor.EMBER to tr("Braise"), IdleColor.NIGHT_BLUE to tr("Bleu nuit"), IdleColor.MINT to tr("Menthe"),
-            IdleColor.VIOLET to tr("Violet"), IdleColor.PINK to tr("Rose"), IdleColor.WARM_WHITE to tr("Blanc chaud"),
+        val names = mapOf(
+            IdleColor.EMBER to tr("Braise"), IdleColor.SUN to tr("Soleil"), IdleColor.NIGHT_BLUE to tr("Bleu nuit"),
+            IdleColor.MINT to tr("Menthe"), IdleColor.GREEN to tr("Vert"), IdleColor.VIOLET to tr("Violet"),
+            IdleColor.PINK to tr("Rose"), IdleColor.WARM_WHITE to tr("Blanc chaud"), IdleColor.WHITE to tr("Blanc"),
             IdleColor.RAINBOW to tr("Arc-en-ciel"), IdleColor.OFF to tr("Éteint"))
+        // seulement ce que l'anneau de ce robot sait montrer (pas de bleu ni de violet sur le Smart)
+        val leds = RingLeds.of(a.app.boardModel)
+        val choices = IdleColor.palette(leds).map { it to (names[it] ?: it.name) }
         val dots = ArrayList<Pair<IdleColor, View>>()
         fun paint() {
-            val current = a.prefs.ringTheme.color
+            val current = IdleColor.shown(a.prefs.ringTheme.color, leds)
             for ((k, v) in dots) v.background = swatch(k, k == current)
         }
         for (line in choices.chunked(4)) {
@@ -521,11 +529,11 @@ class SettingsScreen(a: MainActivity) : Screen(a) {
     }
 
     /**
-     * Bol chaud : l'anneau reste rouge au repos, quelle que soit la couleur choisie.
+     * Bol présumé ou mesuré chaud : l'anneau reste rouge au repos, quelle que soit la couleur choisie.
      * Sans ce mot, le choix semblait ne rien faire.
      */
     private fun hotRingHint() {
-        if (a.snapshot.hot) a.toast(tr("L'anneau reste rouge tant que le bol est chaud (60 °C ou plus) : la couleur choisie revient quand il a refroidi."), Ui.WARN)
+        if (a.snapshot.hot) a.toast(tr("L'anneau reste rouge tant que le bol est peut-être chaud. S'il ne l'est pas : Robot › Entretien › « Le bol n'est pas chaud »."), Ui.WARN)
     }
 
     /** Pastille ronde d'une couleur de repos ; entourée quand c'est le choix actuel. */
