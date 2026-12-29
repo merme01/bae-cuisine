@@ -80,6 +80,8 @@ class ToqueApp : Application() {
                         log.write("réglages", "mise en veille automatique : 5 min par défaut")
                     }
                 }
+                // certificat de Bae pour bae-root.sh, une fois le script à jour (APP-N5, cf. RootCert)
+                if (prefs.mode == Prefs.Mode.HARDWARE) RootCert.record(this, log)
             } catch (e: Throwable) {
                 log.write("root", "scripts de démarrage : $e")
             }

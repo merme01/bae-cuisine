@@ -41,6 +41,11 @@ echo "Installation de Bae…"
 # et ouvre Bae au démarrage même après un « forcer l'arrêt ».
 "$ADB" push tools/robot/bae-root.sh /data/local/tmp/bae-root.sh >/dev/null
 "$ADB" shell "su -c 'mkdir -p /data/adb/service.d && cp /data/local/tmp/bae-root.sh /data/adb/service.d/bae-root.sh && chmod 755 /data/adb/service.d/bae-root.sh'"
+# bae-root.sh ne donne le root qu'au certificat enregistré dans /data/adb/bae-cert. L'APK installé ici est le choix du
+# propriétaire et peut porter une autre clé (après un `adb uninstall`, ou un changement de clé) : l'enregistrement est
+# effacé, et Bae réécrit le sien à son prochain démarrage. Pas de comparaison avant : packages.xml, où le robot lit le
+# certificat installé, peut n'être écrit par Android que quelques secondes après l'installation.
+"$ADB" shell "su -c 'rm -f /data/adb/bae-cert'"
 # L'adbd d'Android 6 ne sert qu'un client Wi-Fi à la fois : adbd-veilleur.sh le relance si un client disparu le bloque.
 "$ADB" push tools/robot/adbd-veilleur.sh /data/local/tmp/adbd-veilleur.sh >/dev/null
 "$ADB" shell "su -c 'cp /data/local/tmp/adbd-veilleur.sh /data/adb/service.d/adbd-veilleur.sh && chmod 755 /data/adb/service.d/adbd-veilleur.sh'"
