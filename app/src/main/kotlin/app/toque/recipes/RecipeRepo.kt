@@ -173,13 +173,22 @@ class RecipeRepo(private val context: Context, private val prefs: Prefs = Prefs(
     }
 
     private fun users(): List<Recipe> = synchronized(userLock) {
-        userRecipes ?: (try {
-            app.toque.core.io.SafeFile.read(userFile) { RecipeCodec.decodeFile(it, RecipeSource.USER).first } ?: emptyList()
-        } catch (e: Exception) {
-            // illisible, sauvegarde comprise : le fichier abîmé a été mis de côté, rien n'est écrasé
-            log("recettes créées illisibles : $e")
-            emptyList()
-        }).also { userRecipes = it }
+        userRecipes ?: loadUsers().also { userRecipes = it }
+    }
+
+    /** Fichier abîmé : mis de côté et version précédente relue ; recettes illisibles : copie gardée avant réécriture. */
+    private fun loadUsers(): List<Recipe> {
+        val safe = app.toque.core.io.SafeFile
+        return when (val r = safe.read(userFile) { RecipeCodec.decodeFile(String(it, Charsets.UTF_8), RecipeSource.USER) }) {
+            is app.toque.core.io.SafeFile.Loaded.Ok -> {
+                val (list, bad) = r.value
+                if (r.fromBackup) log("recettes créées : fichier abîmé mis de côté, version précédente relue")
+                if (bad > 0) { safe.keepCopy(if (r.fromBackup) safe.backupOf(userFile) else userFile); log("recettes créées : $bad illisibles, copie gardée") }
+                list
+            }
+            is app.toque.core.io.SafeFile.Loaded.Broken -> { log("recettes créées illisibles, fichier mis de côté : ${r.cause}"); emptyList() }
+            app.toque.core.io.SafeFile.Loaded.Missing -> emptyList()
+        }
     }
 
     private fun log(m: String) = (context.applicationContext as? app.toque.ToqueApp)?.log?.write("recettes", m)
@@ -549,7 +558,7 @@ class RecipeRepo(private val context: Context, private val prefs: Prefs = Prefs(
             synchronized(userLock) {
                 val next = change(users())
                 userRecipes = next
-                app.toque.core.io.SafeFile.write(userFile, RecipeCodec.encodeFile(next))
+                app.toque.core.io.SafeFile.writeText(userFile, RecipeCodec.encodeFile(next))
             }
             rebuild()
         }.get()

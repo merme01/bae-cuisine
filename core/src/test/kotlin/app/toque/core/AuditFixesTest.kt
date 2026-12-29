@@ -11,7 +11,6 @@ import app.toque.core.recipes.SearchIndex
 import app.toque.core.recipes.Step
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -57,17 +56,20 @@ class AuditFixesTest {
     @Test fun safeFileKeepsData() {
         val dir = Files.createTempDirectory("safefile").toFile()
         val f = File(dir, "data.json")
-        assertNull(SafeFile.read(f) { it })
-        SafeFile.write(f, "{\"v\":1}")
-        SafeFile.write(f, "{\"v\":2}")
-        assertTrue(SafeFile.bak(f).isFile)
+        // read rend un Loaded et ne lève jamais (l'ancienne API rendait T? et levait).
+        assertTrue(SafeFile.read(f) { it } is SafeFile.Loaded.Missing)
+        SafeFile.writeText(f, "{\"v\":1}")
+        SafeFile.writeText(f, "{\"v\":2}")
+        assertTrue(SafeFile.backupOf(f).isFile)
         // fichier abîmé par une coupure : mis de côté, la version précédente est relue
         f.writeText("{\"v\":")
-        assertEquals(mapOf("v" to 1L), SafeFile.read(f) { Json.parse(it) })
-        assertTrue(dir.listFiles()!!.any { it.name.startsWith("data.json.abime-") })
-        // rien de lisible : exception (l'appelant ne doit pas écraser avec du vide)
-        f.writeText("x"); SafeFile.bak(f).writeText("y")
-        try { SafeFile.read(f) { Json.parse(it) }; fail() } catch (_: IllegalStateException) {}
+        val back = SafeFile.read(f) { Json.parse(String(it, Charsets.UTF_8)) }
+        assertEquals(mapOf("v" to 1L), (back as SafeFile.Loaded.Ok).value)
+        assertTrue(back.fromBackup)
+        assertTrue(dir.listFiles()!!.any { it.name.startsWith("data.json.bad-") })
+        // rien de lisible : Broken, et surtout le fichier abîmé a quitté sa place (pas écrasé)
+        f.writeText("x"); SafeFile.backupOf(f).writeText("y")
+        assertTrue(SafeFile.read(f) { Json.parse(String(it, Charsets.UTF_8)) } is SafeFile.Loaded.Broken)
         assertFalse(f.isFile && f.readText() == "x")
         dir.deleteRecursively()
     }
