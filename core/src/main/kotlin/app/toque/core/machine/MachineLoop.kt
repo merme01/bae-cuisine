@@ -210,17 +210,21 @@ class MachineLoop(
      * Libère le port série (pour laisser l'appli d'origine se synchroniser). Refusé si un
      * programme est en cours. Renvoie vrai si le port est libéré.
      */
-    fun suspendPort(): Boolean = try {
+    fun suspendPort(): Boolean = suspendPortVerdict().ok
+
+    /** [suspendPort] avec le motif d'un refus (cf. `MachineController.handoverVerdict`). */
+    fun suspendPortVerdict(): Verdict = try {
         suspendNow()
     } catch (_: TimeoutException) {
         // Refus rendu faute de réponse : si la libération a tout de même commencé, elle est défaite à la
         // suite, dans l'ordre du fil machine (MAC-M5). Sans cela Toque restait hors ligne pour toujours.
         resumePort()
-        false
+        Verdict.refuse("timeout", tr("La base moteur ne répond pas : réessaie dans un instant"))
     }
 
-    private fun suspendNow(): Boolean = call { c ->
-        if (!c.readyForHandover) return@call false
+    private fun suspendNow(): Verdict = call { c ->
+        val v = c.handoverVerdict()
+        if (!v.ok) return@call v
         suspended = true
         val t = transport
         if (t != null) {
@@ -238,7 +242,7 @@ class MachineLoop(
             }
             c.onTransportDown(tr("port libéré"))
         }
-        true
+        Verdict.OK
     }
 
     fun resumePort() {

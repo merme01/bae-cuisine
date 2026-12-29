@@ -480,6 +480,16 @@ class MachineController(
             return !fresh(now) || motorSettled(now)
         }
 
+    /**
+     * [readyForHandover] avec son motif : un programme en cours, ou la lame qui ralentit encore après un
+     * arrêt (aucun programme ne tourne alors : « arrêtez d'abord le programme » serait faux).
+     */
+    fun handoverVerdict(): Verdict = when {
+        busy -> Verdict.refuse("busy", tr("Arrêtez d'abord le programme en cours"))
+        !readyForHandover -> Verdict.refuse("settling", tr("La lame ralentit encore : réessaie dans 2 secondes"))
+        else -> Verdict.OK
+    }
+
     /** Un programme ou un Turbo est en cours (y compris en pause ou en arrêt). */
     val busy: Boolean
         get() {

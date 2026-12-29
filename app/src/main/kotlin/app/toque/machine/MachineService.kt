@@ -313,8 +313,10 @@ class MachineService : Service() {
                 }
             }.start()
             Ipc.SUSPEND_PORT -> Thread {
-                val ok = try { l.suspendPort() } catch (_: Exception) { false }
-                reply(to, id, if (ok) Verdict.OK else Verdict.refuse("busy", tr("Arrêtez d'abord le programme en cours")))
+                val v = try { l.suspendPortVerdict() } catch (_: Exception) {
+                    Verdict.refuse("timeout", tr("La base moteur ne répond pas : réessaie dans un instant"))
+                }
+                reply(to, id, v)
             }.start()
             Ipc.RESUME_PORT -> {
                 l.resumePort()

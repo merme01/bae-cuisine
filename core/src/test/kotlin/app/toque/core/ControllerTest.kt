@@ -2875,4 +2875,20 @@ class ControllerTest {
         b.step(3_000)
         assertTrue(b.c.readyForHandover)
     }
+
+    /** Relecture du 29/12 : le refus de céder le port dit pourquoi — un programme, ou la lame qui ralentit. */
+    @Test fun theHandoverRefusalNamesItsTrueCause() {
+        val b = SmartBench().running()
+        val running = b.c.handoverVerdict()
+        assertFalse(running.ok)
+        assertEquals("busy", running.violations.single().code)
+        b.c.stop()
+        b.step(200)
+        val settling = b.c.handoverVerdict()
+        assertFalse(settling.ok)
+        assertEquals("settling", settling.violations.single().code)
+        assertTrue(settling.violations.single().message, settling.violations.single().message.contains("ralentit"))
+        b.step(3_000)
+        assertTrue(b.c.handoverVerdict().ok)
+    }
 }
