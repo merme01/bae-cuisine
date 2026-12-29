@@ -268,30 +268,46 @@ remet la seconde référence à mesurer, les deux se comparant au même zéro de
 - **Le poids du bol vide doit être relevé une fois** : voir la section ci-dessus. Sans lui, pas de
   balance, pas de maintien au chaud depuis le téléphone, pas d'alerte de surcharge.
 - **La température mesurée n'est pas fiable.** La base Smart renvoie **0 °C quand elle ne chauffe
-  pas**, que le bol soit froid ou brûlant. Bae ne prend donc jamais « 0 °C » pour « froid » : elle
-  **présume que le contenu peut être chaud** tant que, dans la session en cours, elle n'a pas vu le
-  bol être retiré **avec son contenu**. Conséquences, et c'est voulu :
+  pas**, que le bol soit froid ou brûlant ; après une chauffe elle garde le dernier chiffre publié
+  jusqu'au retrait du bol. Bae ne prend donc jamais « 0 °C » pour « froid » : elle **présume que le
+  contenu peut être chaud**, dès le lancement, après toute chauffe et à chaque reprise de la liaison
+  avec la base (une base muette plus de 1,5 s compte comme une reprise). Conséquences, et c'est voulu :
   - **mixer à la vitesse ≥ 4 demande une confirmation** ;
-  - le **Turbo est refusé**.
-  Pour lever la présomption, **videz le bol de son contenu chaud**, puis reposez-le. Le retrait doit
-  être vu pendant environ une seconde (`bowlAbsentClearMs = 1 000`), un soulèvement d'une
-  demi-seconde ne suffit pas. ⚠️ **Soulever le bol plein et le reposer ne refroidit rien** : la règle
-  conclut que le retrait a emporté le contenu, et c'est tout ce qu'elle peut conclure. Si le bol
-  revient sur la balance **au même poids** qu'au moment du retrait, Bae remet donc la présomption :
-  c'est voulu. Ce n'est pas un défaut : c'est la règle de sécurité, et elle ne sera pas assouplie.
-- **Toute recette guidée s'arrête à sa première étape** tant que la présomption est armée : Bae
-  affiche « Contenu chaud : appuie sur Reprendre… » et la cuisson repart d'un seul appui. C'est la
-  même règle, vue depuis les recettes.
-- **Une recette contenant une étape Turbo ne peut pas aller au bout** tant que la présomption est
-  armée : le Turbo est refusé et rien, dans le déroulé d'une recette, ne permet de passer outre.
-  Videz le bol avant de lancer ce genre de recette.
+  - **le Turbo demande une confirmation**, et « **Turbo quand même** » ne lance rien : le doigt a
+    quitté le bouton pour répondre, et un Turbo lancé alors ne s'arrêterait pas au relâchement.
+    L'accord vaut pour le **prochain** appui maintenu sur Turbo, dans les 30 s (« Accord noté :
+    maintiens de nouveau Turbo pour le lancer. ») ;
+  - une température **mesurée** de 60 °C ou plus refuse le Turbo sans rien demander : là, un chiffre
+    parle, pas une présomption.
+- **Une seule chose lève la présomption : vous**, sur l'écran du robot — **Robot › Entretien ›
+  « Le bol n'est pas chaud »**. Videz d'abord le contenu chaud, puis déclarez-le. La déclaration vaut
+  jusqu'à la chauffe suivante ; elle est **refusée pendant une chauffe** (arrêtez-la d'abord) et
+  **tant que la base annonce encore 60 °C ou plus** (videz le bol, puis déclarez de nouveau).
+  ⚠️ **Retirer le bol ne lève plus rien**, et la balance non plus. La règle d'avant concluait du
+  retrait que le contenu était parti, et comparait le poids au retour pour déjouer « soulever le bol
+  plein et le reposer ». Mesuré sur le robot de référence le 28/12 : bol immobile, couvercle fermé,
+  personne n'y touchant, le brut de la balance éparpille sur **345 g** d'une trame à l'autre, avec
+  des sorties à 6 890 g et à −2 170 g. Cette comparaison ne pouvait jamais tenir : ni la sonde ni la
+  balance ne savent si le bol a été vidé. Seule la personne le sait.
+- **Les recettes guidées s'arrêtent à une étape chaude** tant que la présomption est armée : Bae
+  affiche « Contenu chaud : appuie sur Reprendre… » et l'étape repart d'un seul appui. Cet appui
+  n'autorise **que le geste de cette étape** : un mixage ou un Turbo plus loin redemande, et toute
+  chauffe efface un accord donné avant elle (une suite « cuire puis mixer » redemande avant le
+  mixage). Une recette contenant une étape Turbo **peut aller au bout** : elle demande l'accord à
+  cette étape.
+- **Balance douteuse.** Un poids net **plus de 150 g sous zéro** n'est pas pris pour un bol vide : la
+  référence du bol vide ne tient plus (l'appli d'origine ou une tare a déplacé le zéro de la carte,
+  ou la balance a dérivé). Le poids est alors traité comme inconnu — la protection anti-chauffe à vide
+  se tait au lieu de refuser un bol plein sans issue — et une chauffe lancée **depuis le téléphone**
+  est refusée (« Balance douteuse… ») : pesez de nouveau le bol vide.
+- **Depuis le téléphone**, personne ne voit le bol : une chauffe à distance demande un poids connu
+  d'au moins 150 g, sinon elle est refusée (« Poids inconnu… », « Chauffe à distance refusée… »).
+  Depuis l'écran du robot, seules les règles du moteur s'appliquent.
 
-> ⚠️ **Ne vous fiez jamais à la température affichée sur le Smart.** La base renvoie 0 °C au repos,
-> bol bouillant compris : il n'y a **aucune mesure** à afficher. L'appli téléphone l'annonce
-> maintenant comme telle — « **—** », ou « **chaud ?** » tant que la présomption de contenu chaud est
-> armée — au lieu d'un « Bol 0° » faussement rassurant ; le poids inconnu s'affiche « **—** » de la
-> même façon. Jugez le bol par ce que vous venez d'y cuire, jamais par un chiffre, avant d'ouvrir ou
-> de vider.
+> ⚠️ **Ne vous fiez jamais à la température affichée sur le Smart, ni sur le robot ni sur le
+> téléphone.** La base renvoie 0 °C au repos, bol bouillant compris : il n'y a **aucune mesure** à
+> afficher, et la page du téléphone montre aujourd'hui encore « Bol 0° » dans ce cas. Jugez le bol par
+> ce que vous venez d'y cuire, jamais par un chiffre, avant d'ouvrir ou de vider.
 - **La détection du robot doit être positive.** Bae ne conclut « Connect » que si `ro.board.platform`
   ou `ro.hardware` annonce explicitement `mt6580`. En cas de doute, **elle n'ouvre pas le port
   série** : mieux vaut une appli muette qu'un mauvais protocole sur un moteur.
