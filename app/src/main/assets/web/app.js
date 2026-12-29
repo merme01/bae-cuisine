@@ -1340,6 +1340,7 @@
             h("button", { class: "btn ghost", onclick: closeSheet }, T("Annuler"))) }, svg(ICON.shield), h("span", { class: "tx" }, h("b", null, T("Revérifier les réglages importés")), h("span", null, T("redemander la vérification au lancement"))), svg(ICON.arrow)) : null,
           h("a", { class: "row", href: "https://github.com/rerem8433/adb_pilot", target: "_blank", rel: "noopener" }, svg(ICON.steps), h("span", { class: "tx" }, h("b", null, T("Gérer le robot depuis un PC")), h("span", null, T("ADB Pilot : installer, nettoyer, sauvegarder (Windows, Linux, macOS, Android)"))), svg(ICON.arrow)))),
       devicesSection(),
+      exportSection(),
       updateSection(),
       h("section", { class: "set don" }, h("h2", null, T("Soutenir l'appli")),
         h("p", { class: "muted small" }, T("Bae best bae cuisine est gratuite, sans pub. Si elle te rend service, un petit don aide à la faire vivre.")),
@@ -1478,6 +1479,28 @@
     return h("section", { class: "set" }, h("h2", null, T("Appareils appairés")), box);
   }
 
+  // Lecture seule : rien n'est importé. Le canal des alertes n'est pas exporté (le robot le retire).
+  function exportSection() {
+    if (!api.token) return null;
+    async function exportData(e) {
+      const b = e.currentTarget; b.disabled = true;
+      try {
+        const res = await fetch("/api/export", { headers: { Authorization: "Bearer " + api.token }, cache: "no-store" });
+        if (res.status === 401) { api.token = null; store.set("token", null); render(); return; }
+        if (!res.ok) throw new Error(T("Export impossible ({0})", res.status));
+        const name = (/filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") || "") || [])[1] || "bae-cuisine-donnees.json";
+        const url = URL.createObjectURL(await res.blob());
+        const a = h("a", { href: url, download: name });
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 10000);
+        toast(T("Données exportées : {0}", name));
+      } catch (err) { toast(err.message); }
+      finally { b.disabled = false; }
+    }
+    return h("section", { class: "set" }, h("h2", null, T("Mes données")),
+      h("p", { class: "muted small" }, T("Tes recettes créées, favoris, notes, semaine, rappels, historique et réglages, dans un fichier à garder. Rien n'est modifié sur le robot.")),
+      h("button", { class: "btn ghost", onclick: exportData }, T("Exporter mes données (.json)")));
+  }
   function updateSection() {
     const title = h("h2", null, "Mise à jour");
     if (!api.token) return h("section", { class: "set" }, title,

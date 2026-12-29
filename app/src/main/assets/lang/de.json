@@ -748,6 +748,7 @@
   "Mise en veille impossible (accès root refusé)": "Standby nicht möglich (Root-Zugriff verweigert)",
   "Mise à jour oubliée : pas de confirmation à temps.": "Update verworfen: keine rechtzeitige Bestätigung.",
   "Mise à jour par l'interface web indisponible.": "Aktualisierung über die Weboberfläche nicht verfügbar.",
+  "Export indisponible.": "Export nicht verfügbar.",
   "Mise à jour reçue": "Update empfangen",
   "Mises à jour": "Updates",
   "Miso": "Misopaste",

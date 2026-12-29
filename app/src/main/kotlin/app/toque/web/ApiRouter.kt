@@ -148,7 +148,7 @@ class ApiRouter(
             p == "/api/news" -> return Response.json(200, backend.news(), req)
         }
         if (!p.startsWith("/api/logs") && p != "/api/history" && p != "/api/reminders" && p != "/api/notes" &&
-            p != "/api/update" && p != "/api/devices"
+            p != "/api/update" && p != "/api/devices" && p != "/api/export"
         ) return null
         val auth = req.header("authorization")
         if (!pairing.authorized(auth)) return Response.error(401, tr("Appaire d'abord ce téléphone avec le code affiché sur le robot."))
@@ -159,6 +159,13 @@ class ApiRouter(
                 Response.json(200, mapOf("devices" to pairing.devices().map {
                     linkedMapOf("id" to it.id, "name" to it.name, "createdAt" to it.createdAt, "lastUsedAt" to it.lastUsedAt, "self" to (it.id == me))
                 }, "expireDays" to Pairing.EXPIRE_MS / 86_400_000L), req)
+            }
+            // Export des données de l'utilisateur : un fichier JSON à garder (lecture seule, rien n'est importé)
+            "/api/export" -> {
+                val data = backend.export() ?: return Response.error(501, tr("Export indisponible."))
+                val name = "bae-cuisine-donnees-" + SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(Date(clock())) + ".json"
+                Response(200, Response.JSON, Json.write(data, true).toByteArray(Charsets.UTF_8))
+                    .with("Content-Disposition", "attachment; filename=\"$name\"").with("Cache-Control", "no-store")
             }
             "/api/history" -> Response.json(200, backend.history(), req)
             "/api/notes" -> Response.json(200, backend.notes(), req)   // notes personnelles : téléphone appairé
