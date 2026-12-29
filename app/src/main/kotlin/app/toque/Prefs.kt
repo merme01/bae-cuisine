@@ -254,12 +254,6 @@ class Prefs(context: Context) {
             p.edit().putInt("knobPress", v).commit()
         }
 
-    var lastCrashMs: Long
-        get() = p.getLong("lastCrashMs", 0)
-        set(v) {
-            p.edit().putLong("lastCrashMs", v).commit()
-        }
-
     var welcomeDone: Boolean
         get() = p.getBoolean("welcomeDone", false)
         set(v) {

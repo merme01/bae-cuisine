@@ -26,6 +26,9 @@ class ToqueApp : Application() {
     val led: LedRing by lazy { LedRing(this) }
     val sounds: app.toque.ui.Sounds by lazy { app.toque.ui.Sounds(this, prefs) }
 
+    /** Plantages de l'interface à la suite (lus par le filet anti-enfermement `bae-home.sh`). */
+    val crashes: CrashStreak by lazy { CrashStreak(java.io.File(filesDir, CrashStreak.FILE)) }
+
     override fun onCreate() {
         super.onCreate()
         prefs = Prefs(this)
@@ -36,21 +39,26 @@ class ToqueApp : Application() {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
             try {
+                // d'abord le compteur (lu par le filet bae-home.sh), puis le journal ; horloge monotone : la mise à
+                // l'heure (1970 → aujourd'hui) ne fausse ni la fenêtre anti-boucle ni le compte
+                val loop = crashes.record(android.os.SystemClock.elapsedRealtime())
                 log.crash("interface", error)
-                val now = System.currentTimeMillis()
-                val recent = now - prefs.lastCrashMs < 10_000
-                prefs.lastCrashMs = now
-                if (recent) throw error // évite une boucle de relances
+                if (loop) throw error // évite une boucle de relances
                 // Relance discrète de l'interface ; le processus machine, lui, continue.
                 val intent = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 val pi = PendingIntent.getActivity(this, 1, intent, PendingIntent.FLAG_ONE_SHOT)
-                (getSystemService(Context.ALARM_SERVICE) as AlarmManager).set(AlarmManager.RTC, System.currentTimeMillis() + 800, pi)
+                (getSystemService(Context.ALARM_SERVICE) as AlarmManager)
+                    .set(AlarmManager.ELAPSED_REALTIME, android.os.SystemClock.elapsedRealtime() + 800, pi)
                 Process.killProcess(Process.myPid())
                 System.exit(10)
             } catch (_: Throwable) {
                 previous?.uncaughtException(thread, error)
             }
         }
+        // Plantages de nuit, écran éteint : sans écran, MainActivity ne remet jamais le compteur à zéro, et trois
+        // plantages dispersés sur des heures rendraient l'accueil sous une Bae qui marche. Une vie de processus de
+        // HEALTHY_AFTER_MS sans plantage le remet à zéro aussi ; une Bae qui plante en boucle ne vit jamais si longtemps.
+        android.os.Handler(mainLooper).postDelayed({ crashes.healthy() }, CrashStreak.HEALTHY_AFTER_MS)
         log.write("interface", "démarrage")
         try { Tls.install(this) } catch (e: Throwable) { log.write("réseau", "certificats : $e") }
         TimeSync.start(this, prefs, log)
