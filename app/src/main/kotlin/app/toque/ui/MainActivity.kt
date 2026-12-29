@@ -565,9 +565,13 @@ class MainActivity : Activity() {
         overlay.removeAllViews()
     }
 
-    /** Dialogue de confirmation. */
+    /**
+     * Dialogue de confirmation. [onNo] : appelé quand on choisit [no] ; [dismissOnScrim] faux : un toucher
+     * à côté ne ferme pas la fenêtre (une étape qu'on ne doit pas abandonner sans le savoir).
+     */
     fun confirm(title: String, message: String, yes: String, no: String = tr("Annuler"),
-                danger: Boolean = false, icon: Icon.Kind = Icon.Kind.WARNING, onYes: () -> Unit) {
+                danger: Boolean = false, icon: Icon.Kind = Icon.Kind.WARNING, onNo: (() -> Unit)? = null,
+                dismissOnScrim: Boolean = true, onYes: () -> Unit) {
         val card = Ui.card(this, 28f, Ui.SURFACE2)
         card.setPadding(Ui.u(32), Ui.u(28), Ui.u(32), Ui.u(26))
         val head = Ui.horizontal(this)
@@ -576,14 +580,14 @@ class MainActivity : Activity() {
         card.addView(head)
         card.addView(Ui.text(this, message, 19f, Ui.TEXT2).apply { setLineSpacing(0f, 1.2f) }, Ui.lp(t = 16, b = 26))
         val row = Ui.horizontal(this, Gravity.END or Gravity.CENTER_VERTICAL)
-        row.addView(Ui.button(this, no, Ui.Style.GHOST, height = 60) { closeOverlay() })
+        row.addView(Ui.button(this, no, Ui.Style.GHOST, height = 60) { closeOverlay(); onNo?.invoke() })
         row.addView(Ui.spacer(this, w = 14))
         row.addView(Ui.button(this, yes, if (danger) Ui.Style.DANGER else Ui.Style.PRIMARY, height = 60) {
             closeOverlay()
             onYes()
         })
         card.addView(row)
-        showOverlay(card, 680)
+        showOverlay(card, 680, dismissOnScrim)
     }
 
     /**

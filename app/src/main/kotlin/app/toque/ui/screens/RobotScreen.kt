@@ -310,7 +310,9 @@ class RobotScreen(a: MainActivity) : Screen(a) {
         a.confirm(
             tr("Peser le bol avec son couvercle"),
             tr("2 sur 2 : pose le couvercle sur le bol vide et verrouille-le, bouchon compris. C'est dans cette position que le robot chauffe, et la balance pèse aussi le couvercle."),
-            tr("C'est bon, peser"), icon = Icon.Kind.SPARKLES,
+            tr("C'est bon, peser"), icon = Icon.Kind.SPARKLES, dismissOnScrim = false,
+            // abandonner la 2ᵉ pesée laisse le poids inconnu couvercle posé : on le dit, sans fermer d'un toucher à côté
+            onNo = { a.toast(tr("Seconde pesée abandonnée : sans elle, le poids reste inconnu couvercle posé, donc pendant toute chauffe. Refais « Peser le bol vide » jusqu'au bout."), Ui.WARN) },
         ) {
             a.machine.calibrateScaleCovered { v ->
                 if (v.ok) a.toast(tr("Poids du bol vide enregistré")) else a.refusal(v)
