@@ -64,7 +64,7 @@ if ($Uninstall) {
     # What Bae left in Magisk goes with it: bae-root.sh would give silent root at every boot to any app
     # installed later as app.toque, whatever its signature (TOOL-N5). Before the uninstall: it reads Bae's uid.
     $out = Invoke-Adb shell ("su -c '" + (Get-UninstallCleanup) + "'")
-    if ($out -notmatch "cleaned") { Stop-Restore ("cannot remove Bae's boot scripts from /data/adb/service.d (" + $out + "). The stock app is back; Toque was NOT uninstalled. Try again.") }
+    if ($out -notmatch "cleaned") { Stop-Restore ("cannot remove Bae's Magisk policy and boot scripts (" + $out + "). The stock app is back; Toque was NOT uninstalled. Try again.") }
     $out = Invoke-Adb uninstall app.toque
     Write-Host $out
     if ($out -notmatch "Success" -and (Invoke-Adb shell "pm path app.toque") -match "package:") {
