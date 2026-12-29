@@ -1480,5 +1480,19 @@
   "Arrêté : touche Reprendre pour lancer l'étape suivante.": "Gestoppt: Tippe auf Fortsetzen, um den nächsten Schritt zu starten.",
   "Avec la lame seulement : retire le fouet avant.": "Nur mit dem Messer: Nimm vorher den Rühraufsatz heraus.",
   "C'est noté : le bol n'est pas chaud, jusqu'à la prochaine chauffe.": "Notiert: Der Topf ist nicht heiß, bis zum nächsten Erhitzen.",
-  "Balance douteuse : repèse le bol vide (Entretien)": "Waage zweifelhaft: leeren Topf neu wiegen (Wartung)"
+  "Balance douteuse : repèse le bol vide (Entretien)": "Waage zweifelhaft: leeren Topf neu wiegen (Wartung)",
+  "Mise en veille automatique": "Automatischer Standby",
+  "Jamais": "Nie",
+  "L'écran s'éteint après ce délai sans toucher le robot, jamais pendant une cuisson, une recette ou sur un bol chaud. L'anneau lumineux s'éteint avec lui, sauf pour une alerte ou un bol chaud.": "Der Bildschirm schaltet sich nach dieser Zeit ohne Bedienung aus, nie während des Kochens, eines Rezepts oder bei heißer Schüssel. Der Leuchtring geht mit ihm aus, außer bei einem Alarm oder heißer Schüssel.",
+  "Couleur au repos": "Farbe im Ruhezustand",
+  "Braise": "Glut",
+  "Bleu nuit": "Nachtblau",
+  "Violet": "Violett",
+  "Rose": "Rosa",
+  "Blanc chaud": "Warmweiß",
+  "Arc-en-ciel": "Regenbogen",
+  "Éteint": "Aus",
+  "Intensité au repos": "Helligkeit im Ruhezustand",
+  "Seule la lumière au repos se choisit : bol chaud, alerte, à toi, tourne et c'est prêt gardent leurs couleurs, pour qu'on les reconnaisse toujours.": "Nur das Licht im Ruhezustand ist wählbar: heiße Schüssel, Alarm, du bist dran, läuft und fertig behalten ihre Farben, damit man sie immer erkennt.",
+  "L'anneau reste rouge tant que le bol est chaud (60 °C ou plus) : la couleur choisie revient quand il a refroidi.": "Der Ring bleibt rot, solange der Topf heiß ist (60 °C oder mehr): Die gewählte Farbe kehrt zurück, sobald er abgekühlt ist."
 }

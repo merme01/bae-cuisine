@@ -7,12 +7,38 @@ import kotlin.math.sin
 /** Couleur de l'anneau lumineux du robot (rouge, vert, bleu de 0 à 255). */
 data class Rgb(val r: Int, val g: Int, val b: Int)
 
+/**
+ * Couleur de l'anneau **au repos**, choisie par la personne (Réglages › Sons et lumière). Seul le repos se
+ * personnalise : les couleurs qui disent quelque chose (bol chaud, alerte, à toi, tourne…) restent fixes,
+ * pour qu'on les reconnaisse toujours.
+ */
+enum class IdleColor(val rgb: Rgb) {
+    EMBER(Rgb(255, 70, 0)), NIGHT_BLUE(Rgb(20, 60, 255)), MINT(Rgb(0, 255, 140)), VIOLET(Rgb(150, 0, 255)),
+    PINK(Rgb(255, 40, 150)), WARM_WHITE(Rgb(255, 190, 120)), RAINBOW(Rgb(255, 0, 0)), OFF(Rgb(0, 0, 0));
+
+    companion object {
+        /** Lu dans les réglages ; inconnu ou absent : la braise d'origine. */
+        fun of(name: String?): IdleColor = values().firstOrNull { it.name == name } ?: EMBER
+    }
+}
+
+/** Lumière au repos : [color] à [level] % (10 à 100). */
+class RingTheme(val color: IdleColor, level: Int) {
+    val level: Int = level.coerceIn(10, 100)
+
+    companion object {
+        /** La braise orange à 35 % : la lumière d'avant le choix. */
+        val DEFAULT = RingTheme(IdleColor.EMBER, 35)
+        /** Un tour d'arc-en-ciel. */
+        const val RAINBOW_MS = 24_000L
+    }
+}
+
 /** Ce que montre l'anneau lumineux, du plus urgent au moins urgent. */
 enum class LedMode { FAULT, HOT_LID, REFUSED, WEIGHING, COUNTDOWN, PHONE, YOUR_TURN, PAUSED, HEATING, RUNNING, DONE, ATTENTION, TOUCH, IDLE, OFF }
 
 /** Choix de la lumière d'après l'état du robot : logique pure, testée, sans accès au matériel. */
 object LedLogic {
-    private val WARM = Rgb(255, 70, 0)
 
     /** [phase] : étape de la cuisson pilotée (add, hand = à toi de jouer ; done = terminé), vide sinon. */
     fun mode(s: Snapshot, phase: String, doneMs: Long, touchMs: Long, refusedMs: Long = -1, phoneMs: Long = -1, weighing: Boolean = false): LedMode = when {
@@ -32,8 +58,18 @@ object LedLogic {
         else -> LedMode.IDLE
     }
 
-    /** Couleur à l'instant [t] (ms). */
-    fun color(m: LedMode, tempC: Int, t: Long, ratio: Double = 0.0): Rgb = when (m) {
+    /**
+     * Couleur à l'instant [t] (ms).
+     *
+     * [hot] : contenu à traiter comme chaud, tel que le contrôleur le publie (`Snapshot.hot`). Seul
+     * [LedMode.IDLE] s'en sert, pour le rouge « ne touche pas le fond » ; [tempC] ne sert plus qu'à
+     * choisir la teinte de la chauffe, où une consigne est en cours et où la base mesure.
+     *
+     * **Sans valeur par défaut, volontairement** : un `false` implicite ramènerait la braise orange sur
+     * un bol brûlant, en silence et sans erreur de compilation, sur une base qui n'a pas de mesure à
+     * donner. Un appelant qui l'oublie doit être arrêté par le compilateur.
+     */
+    fun color(m: LedMode, tempC: Int, t: Long, ratio: Double, hot: Boolean, theme: RingTheme = RingTheme.DEFAULT): Rgb = when (m) {
         LedMode.REFUSED -> if (t / 120 % 2 == 0L) Rgb(255, 0, 0) else Rgb(0, 0, 0)
         LedMode.WEIGHING -> weigh(ratio, t)
         LedMode.COUNTDOWN -> scale(Rgb(255, 255, 255), if (t % 1000 < 350) 1.0 else 0.12)
@@ -47,10 +83,62 @@ object LedLogic {
         LedMode.DONE -> scale(Rgb(0, 255, 40), pulse(t, 1400, 0.2))
         LedMode.ATTENTION -> scale(Rgb(255, 255, 255), pulse(t, 1200, 0.2))
         LedMode.TOUCH -> Rgb(255, 110, 20)
-        // au repos : braise orange ; bol encore chaud : rouge fixe, on sait qu'il ne faut pas toucher le fond
-        LedMode.IDLE -> if (tempC >= Limits.HOT_C) scale(Rgb(255, 0, 0), 0.5) else scale(WARM, 0.35)
+        // au repos : braise orange ; bol encore chaud : rouge fixe, on sait qu'il ne faut pas toucher le
+        // fond. Le verdict vient du contrôleur ([hot]) et non du seul [tempC] : une base qui annonce
+        // 0 °C hors chauffe laissait l'anneau en braise orange sur un bol brûlant.
+        // La couleur du repos est celle choisie ([theme]) ; le rouge du bol chaud, lui, ne se choisit pas.
+        LedMode.IDLE -> if (hot) scale(Rgb(255, 0, 0), 0.5) else scale(idle(theme.color, t), theme.level / 100.0)
         LedMode.OFF -> Rgb(0, 0, 0)
     }
+
+    /**
+     * Écran en veille : l'anneau s'éteint avec lui quand rien ne se passe (repos, éclat du bouton,
+     * « c'est prêt », liaison en attente). Tout ce qui demande la main ou signale un danger reste
+     * visible, et le rouge « ne touche pas le fond » d'un bol dont la chaleur est **mesurée** aussi.
+     *
+     * [measuredHot] et non `Snapshot.hot` : sur le Smart, la présomption de contenu chaud reste armée
+     * tant que personne n'a déclaré le bol froid (sa sonde ne mesure rien au repos). Elle gardait
+     * l'anneau allumé, écran éteint, presque tout le temps : constaté sur le Smart de référence le
+     * 29/12 (bouton Veille, anneau resté allumé). L'écran rallumé, le rouge de la présomption revient.
+     */
+    fun asleep(m: LedMode, screenOn: Boolean, measuredHot: Boolean): LedMode = when {
+        screenOn -> m
+        m == LedMode.IDLE && measuredHot -> m
+        m == LedMode.IDLE || m == LedMode.TOUCH || m == LedMode.DONE || m == LedMode.ATTENTION -> LedMode.OFF
+        else -> m
+    }
+
+    /**
+     * Ligne de shell qui pose [c] sur les trois LED de [dir] (`/sys/class/leds`).
+     *
+     * L'espace avant `>` est **indispensable** : `echo 0>fichier` se lit « redirige l'entrée 0 vers
+     * fichier » et n'écrit rien ; un chiffre seul collé à `>` est un numéro de descripteur. L'ancienne
+     * ligne, sans espace, n'écrivait jamais une composante de 0 à 9 : l'anneau ne s'éteignait jamais et
+     * gardait des teintes fausses (constaté sur le Smart le 29/12, et vrai aussi sur le Connect).
+     */
+    fun shellLine(c: Rgb, dir: String): String =
+        "echo ${c.r} > $dir/red/brightness; echo ${c.g} > $dir/green/brightness; echo ${c.b} > $dir/blue/brightness\n"
+
+    /** Couleur du repos à l'instant [t] : fixe, sauf l'arc-en-ciel qui tourne lentement. */
+    private fun idle(c: IdleColor, t: Long): Rgb =
+        if (c == IdleColor.RAINBOW) hue((t % RingTheme.RAINBOW_MS).toDouble() / RingTheme.RAINBOW_MS) else c.rgb
+
+    /** Teinte pure, [h] de 0 à 1 (rouge, jaune, vert, cyan, bleu, magenta). */
+    private fun hue(h: Double): Rgb {
+        val x = h * 6
+        val f = x - kotlin.math.floor(x)
+        return when (x.toInt() % 6) {
+            0 -> mix(Rgb(255, 0, 0), Rgb(255, 255, 0), f)
+            1 -> mix(Rgb(255, 255, 0), Rgb(0, 255, 0), f)
+            2 -> mix(Rgb(0, 255, 0), Rgb(0, 255, 255), f)
+            3 -> mix(Rgb(0, 255, 255), Rgb(0, 0, 255), f)
+            4 -> mix(Rgb(0, 0, 255), Rgb(255, 0, 255), f)
+            else -> mix(Rgb(255, 0, 255), Rgb(255, 0, 0), f)
+        }
+    }
+
+    /** Le repos est-il une lumière fixe avec ce thème ? (L'arc-en-ciel demande des images.) */
+    fun stillIdle(theme: RingTheme) = theme.color != IdleColor.RAINBOW
 
     /** Lumière fixe : rien à rafraîchir. */
     fun still(m: LedMode) = m == LedMode.IDLE || m == LedMode.TOUCH || m == LedMode.OFF
