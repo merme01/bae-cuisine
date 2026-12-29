@@ -220,11 +220,12 @@ class Pairing(
 
     private fun load() {
         val f = file ?: return
-        val r = try {
-            SafeFile.read(f) { t -> Json.parse(t) as? Map<*, *> ?: throw IllegalArgumentException("pas un objet JSON") }
+        // fichier illisible et sauvegarde illisible : on repart sans appareil, chacun se réappaire
+        val r = (try {
+            SafeFile.read(f) { b -> Json.parse(String(b, Charsets.UTF_8)) as? Map<*, *> ?: throw IllegalArgumentException("pas un objet JSON") }
         } catch (_: Exception) {
-            null   // fichier illisible et sauvegarde illisible : on repart sans appareil, chacun se réappaire
-        }
+            null
+        } as? SafeFile.Loaded.Ok)?.value
         val m = r?.obj() ?: return
         for (d in m["devices"].list()) {
             val o = (d as? Map<*, *>)?.obj() ?: continue
@@ -243,7 +244,7 @@ class Pairing(
         val f = file ?: return
         for (e in entries.values) e.savedUse = e.usedAt
         val list = entries.values.map { linkedMapOf("hash" to it.hash, "name" to it.name, "created" to it.createdAt, "used" to it.usedAt) }
-        try { SafeFile.write(f, Json.write(linkedMapOf("devices" to list))) } catch (_: Exception) {}
+        try { SafeFile.writeText(f, Json.write(linkedMapOf("devices" to list))) } catch (_: Exception) {}
     }
 
     companion object {

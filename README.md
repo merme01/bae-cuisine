@@ -311,7 +311,8 @@ Arrivé aussi grâce aux retours et contributions de la communauté (merci !) :
 - [@rerem8433](https://github.com/rerem8433) : **écran en veille** au repos (synchro de nuit gardée éveillée), bouton **Veille** sur le
   robot et depuis le téléphone, root accordé dès le démarrage, ouverture de Bae au démarrage même après un « forcer l'arrêt »,
   script d'installation **Linux/macOS** (`tools/install-robot.sh`), ADB par le Wi-Fi débloqué quand un PC a disparu, et la
-  page Robot du téléphone réparée. Il a aussi fait
+  page Robot du téléphone réparée, et un **départ demandé par le téléphone pendant la veille qui se confirme sur le
+  robot**. Il a aussi fait
   [Bae Compagnon](https://github.com/rerem8433/bae-compagnon), une appli Android qui trouve le robot sur le Wi-Fi.
 - [@vador31](https://github.com/vador31) et [@Spasmojo](https://github.com/Spasmojo) : aide de l'assistant quand l'accès root de Magisk a été
   manqué, **thème clair** sur le téléphone (pratique sur un écran E-Ink).
@@ -319,7 +320,11 @@ Arrivé aussi grâce aux retours et contributions de la communauté (merci !) :
 - [@merme01](https://github.com/merme01) : un audit complet du code (porté sur son Monsieur Cuisine Smart), dont sont repris
   l'écriture des données perso sûre en cas de coupure de courant, le code d'appairage à 6 chiffres, la fermeture des
   connexions à l'arrêt du serveur, le JSON borné, la tare refusée sans bol, la recherche par ingrédient en mot entier
-  (« lait » ne trouve plus « laitue ») et les durées en heures (« 1,5 h »).
+  (« lait » ne trouve plus « laitue ») et les durées en heures (« 1,5 h »). Puis ses PR : le **Stop servi en priorité**
+  même quand le serveur est chargé, le root réservé au **certificat de Bae**, l'appairage ouvert depuis l'écran du robot
+  avec les téléphones gardés par leur nom, la **mise en veille réglable** (anneau éteint avec l'écran, minuteur qui
+  réveille), la synchro de nuit compatible Android 8, un garde-fou contre un catalogue tronqué, et une lecture des
+  fichiers et des quantités plus sûre.
 
 Dans *Réglages › Avancé › Démarrage et maintenance* : « Ouvrir Bae au démarrage » et « ADB par le Wi-Fi ». Un drapeau
 sur l'accueil (robot et téléphone) passe l'interface en français ou en anglais.
