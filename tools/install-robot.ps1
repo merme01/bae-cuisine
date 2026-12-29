@@ -22,6 +22,12 @@ Write-Host "Installing Bae..."
 # Magisk forgets app permissions at every boot on this Android 6: bae-root.sh gives root back to app.toque only.
 & $adb push tools\robot\bae-root.sh /data/local/tmp/bae-root.sh | Out-Null
 & $adb shell "su -c 'mkdir -p /data/adb/service.d && cp /data/local/tmp/bae-root.sh /data/adb/service.d/bae-root.sh && chmod 755 /data/adb/service.d/bae-root.sh'" | Out-Host
+# bae-root.sh gives root only to the certificate recorded in /data/adb/bae-cert. The APK installed here is the
+# owner's choice, and may carry another key than the recorded one (after an `adb uninstall`, or a change of key):
+# the record is cleared, and Bae writes its own back at its next start (RootCert, once bae-root.sh reads it alike).
+# Not compared first: packages.xml, where the robot reads the installed certificate, may be written by Android
+# some seconds after the install, so a comparison made now could read the previous one.
+& $adb shell "su -c 'rm -f /data/adb/bae-cert'" | Out-Host
 # Android 6's adbd serves a single Wi-Fi client: adbd-veilleur.sh restarts it when a vanished client blocks it.
 & $adb push tools\robot\adbd-veilleur.sh /data/local/tmp/adbd-veilleur.sh | Out-Null
 & $adb shell "su -c 'cp /data/local/tmp/adbd-veilleur.sh /data/adb/service.d/adbd-veilleur.sh && chmod 755 /data/adb/service.d/adbd-veilleur.sh'" | Out-Host

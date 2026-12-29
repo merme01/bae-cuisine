@@ -1,7 +1,9 @@
 #!/system/bin/sh
 # Bae best bae cuisine : accès root toujours accordé (demande du propriétaire, 25/11/2026).
 # Magisk efface les autorisations des applis à chaque démarrage sur cet Android 6 ; ceci remet celle de app.toque, seule.
-# notification=0 : sans le message « a obtenu les droits super-utilisateur » à chaque fois.
+# notification=0 : sans le message « a obtenu les droits super-utilisateur » à chaque fois. logging=0, comme
+# setup-root.sh : le journal su de Magisk ne se lit que dans l'appli Magisk, hors d'atteinte sur ce robot, et chaque
+# appel su l'éveillerait (tablette de 1 Go) ; Bae inscrit ses propres actions root dans son journal.
 # À placer dans /data/adb/service.d/ (droits 755). Pour annuler : supprimer ce fichier.
 #
 # La règle est écrite tout de suite puis toutes les 5 s pendant 2 min : Bae demande le root avant la fin du
@@ -13,7 +15,8 @@
 # qu'après avoir vérifié que CE script le lit à l'identique (`ASH_STANDALONE=1 /data/adb/magisk/busybox sh bae-root.sh cert`, le shell qui le lance au démarrage) : un lecteur qui se tromperait
 # sur ce robot ne peut donc pas priver la vraie Bae du root. Règle prudente : on ne refuse que quand les deux
 # certificats sont connus ET différents ; un doute laisse le comportement d'avant.
-# Une réinstallation de Bae signée par une AUTRE clé (changement de clé du projet) doit effacer /data/adb/bae-cert.
+# Une réinstallation de Bae signée par une AUTRE clé (changement de clé du projet) doit effacer /data/adb/bae-cert :
+# tools/install-robot.ps1 et .sh l'effacent à chaque installation (Bae réenregistre le sien à son démarrage).
 X=/data/system/packages.xml
 EXPECTED=/data/adb/bae-cert
 cert() {
@@ -36,7 +39,7 @@ U=$(stat -c %u /data/data/app.toque 2>/dev/null)
 (
   n=0
   while [ $n -lt 25 ]; do
-    magisk --sqlite "REPLACE INTO policies (uid,policy,until,logging,notification) VALUES($U,2,0,1,0)" >/dev/null 2>&1
+    magisk --sqlite "REPLACE INTO policies (uid,policy,until,logging,notification) VALUES($U,2,0,0,0)" >/dev/null 2>&1
     n=$((n + 1))
     [ $n -lt 25 ] && sleep 5
   done
