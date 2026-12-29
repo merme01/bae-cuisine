@@ -10,7 +10,7 @@
 # Signature (APP-N5) : la règle vise un UID, donc n'importe quelle appli installée sous le nom app.toque. Avant de
 # l'écrire, le certificat du paquet installé (lu dans /data/system/packages.xml, texte sur Android 6 et 8.1) est
 # comparé à celui que Bae a enregistré dans /data/adb/bae-cert (dossier de root seul). Bae n'y écrit son certificat
-# qu'après avoir vérifié que CE script le lit à l'identique (`sh bae-root.sh cert`) : un lecteur qui se tromperait
+# qu'après avoir vérifié que CE script le lit à l'identique (`ASH_STANDALONE=1 /data/adb/magisk/busybox sh bae-root.sh cert`, le shell qui le lance au démarrage) : un lecteur qui se tromperait
 # sur ce robot ne peut donc pas priver la vraie Bae du root. Règle prudente : on ne refuse que quand les deux
 # certificats sont connus ET différents ; un doute laisse le comportement d'avant.
 # Une réinstallation de Bae signée par une AUTRE clé (changement de clé du projet) doit effacer /data/adb/bae-cert.
