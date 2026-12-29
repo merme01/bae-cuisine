@@ -324,7 +324,11 @@ Arrivé aussi grâce aux retours et contributions de la communauté (merci !) :
   même quand le serveur est chargé, le root réservé au **certificat de Bae**, l'appairage ouvert depuis l'écran du robot
   avec les téléphones gardés par leur nom, la **mise en veille réglable** (anneau éteint avec l'écran, minuteur qui
   réveille), la synchro de nuit compatible Android 8, un garde-fou contre un catalogue tronqué, et une lecture des
-  fichiers et des quantités plus sûre.
+  fichiers et des quantités plus sûre. Et en 1.8.0, la prise en charge du **Monsieur Cuisine Smart** (protocole, balance,
+  anneau, installation, robot reconnu plutôt que supposé), des gardes de cuisson renforcées (accord « contenu chaud » par
+  étape, chauffe à vide, surchauffe et sonde, Stop qui termine), l'**envoi d'une mise à jour depuis le PC** confirmée sur
+  l'écran du robot, Bae comme écran d'accueil avec un filet anti-enfermement, la compatibilité Android 8.1, les
+  nouveautés Lidl et la vérification des réglages importés (éteinte par défaut sur un Connect).
 
 Dans *Réglages › Avancé › Démarrage et maintenance* : « Ouvrir Bae au démarrage » et « ADB par le Wi-Fi ». Un drapeau
 sur l'accueil (robot et téléphone) passe l'interface en français ou en anglais.
