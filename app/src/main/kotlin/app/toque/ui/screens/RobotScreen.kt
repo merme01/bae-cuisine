@@ -192,9 +192,15 @@ class RobotScreen(a: MainActivity) : Screen(a) {
     }
 
     private fun turbo() {
-        val card = sheet("turbo", tr("Turbo"), tr("Coups très courts à vitesse maximale, sans chauffe. Contenu froid, bol rempli à moitié au plus. 3 secondes maximum par appui. Reste appuyé sur l'écran."))
+        val card = sheet("turbo", tr("Turbo"), tr("Coups très courts à vitesse maximale, sans chauffe. Contenu froid, bol rempli à moitié au plus. 3 secondes maximum par appui. Reste appuyé sur l'écran.") +
+            "\n" + tr("Avec la lame seulement : retire le fouet avant."))
         val col = card.getChildAt(1) as LinearLayout
         col.addView(HoldButton(c, tr("Maintenir pour Turbo"), onDown = {
+            // MAC-B11, laissé ouvert à dessein : aucune base ne dit quel accessoire est monté (ni le Connect
+            // ni le Smart n'ont de capteur ; `Snapshot.accessory` n'est que celui *déclaré* par le travail en
+            // cours). Il n'y a donc pas d'« accessoire réel » à transmettre. Le Turbo se fait à la lame — le
+            // fouet le refuse (`accessory_turbo`) — et c'est la feuille qui le dit à la personne ; l'écran
+            // Manuel, lui, transmet l'accessoire qu'on y a choisi.
             a.turboPress(Accessory.BLADE)
         }, onUp = { a.machine.turboUp() }), Ui.lp(Ui.MATCH, Ui.u(76), t = 18))
         col.addView(Ui.button(c, tr("Fermer"), Ui.Style.GHOST, height = 56) { a.machine.turboUp(); a.closeOverlay() }, Ui.lp(Ui.MATCH, Ui.WRAP, t = 12))
@@ -279,7 +285,9 @@ class RobotScreen(a: MainActivity) : Screen(a) {
             tr("Ce robot ne sait pas mesurer si le bol a refroidi : il te le demande. Regarde dans le bol — s'il contient encore quelque chose de chaud, vide-le d'abord. Cela vaut jusqu'à la prochaine chauffe."),
             tr("Le bol n'est pas chaud"), icon = Icon.Kind.SPARKLES,
         ) {
-            a.machine.declareNotHot { v -> if (!v.ok) a.refusal(v) else a.closeOverlay() }
+            // Refus (`declare_heating`, `declare_hot`…) : `refusal` en affiche le motif tel que le contrôleur
+            // l'écrit. Accord : on le dit aussi, sans quoi rien ne distinguait un appui pris en compte d'un appui perdu.
+            a.machine.declareNotHot { v -> if (!v.ok) a.refusal(v) else a.toast(tr("C'est noté : le bol n'est pas chaud, jusqu'à la prochaine chauffe.")) }
         }
     }
 
@@ -396,6 +404,9 @@ class RobotScreen(a: MainActivity) : Screen(a) {
             // est refusée. Sans ce rappel, cet état passe pour une panne de balance. Une seule
             // branche, les deux pesées étant indissociables.
             s.emptyBowlRefsMissing -> tr("2 pesées du bol vide à faire (Entretien)")
+            // Net franchement négatif (MAC-N1) : la référence de bol vide ne vaut plus, le poids est inconnu
+            // pour la chauffe à vide. Seul remède : refaire les deux pesées (Entretien › Peser le bol vide).
+            s.scaleReferenceDoubtful -> tr("Balance douteuse : repèse le bol vide (Entretien)")
             else -> ""
         }
     }

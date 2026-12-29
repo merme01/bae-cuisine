@@ -1477,5 +1477,8 @@
   "Cette recette a changé depuis la mise de côté : relance-la depuis le début.": "This recipe has changed since it was set aside: start it again from the beginning.",
   "Balance douteuse : d'ici je ne peux pas savoir ce que contient le bol. Sur le robot, Robot › Entretien › « Peser le bol vide », puis réessaie.": "Scale reading doubtful: from here I cannot tell what is in the bowl. On the robot, Robot › Care & cleaning › “Weigh the empty bowl”, then try again.",
   "Chauffe à distance refusée : le bol contient moins de %d g et personne ne le surveille. Confirme sur le robot (ouvre puis referme le couvercle, ou touche le bouton de l'écran).": "Remote heating refused: the bowl holds less than %d g and nobody is watching it. Confirm on the robot (open then close the lid, or tap the button on its screen).",
-  "Arrêté : touche Reprendre pour lancer l'étape suivante.": "Stopped: tap Resume to start the next step."
+  "Arrêté : touche Reprendre pour lancer l'étape suivante.": "Stopped: tap Resume to start the next step.",
+  "Avec la lame seulement : retire le fouet avant.": "Blade only: take the whisk out first.",
+  "C'est noté : le bol n'est pas chaud, jusqu'à la prochaine chauffe.": "Noted: the bowl is not hot, until the next heating.",
+  "Balance douteuse : repèse le bol vide (Entretien)": "Scale in doubt: weigh the empty bowl again (Care)"
 }

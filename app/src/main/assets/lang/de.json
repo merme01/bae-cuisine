@@ -1477,5 +1477,8 @@
   "Cette recette a changé depuis la mise de côté : relance-la depuis le début.": "Dieses Rezept hat sich seit dem Zurückstellen geändert: Starte es von vorn.",
   "Balance douteuse : d'ici je ne peux pas savoir ce que contient le bol. Sur le robot, Robot › Entretien › « Peser le bol vide », puis réessaie.": "Waage zweifelhaft: Von hier aus kann ich nicht wissen, was im Topf ist. Am Roboter: Roboter › Pflege & Reinigung › „Leeren Topf wiegen“, dann erneut versuchen.",
   "Chauffe à distance refusée : le bol contient moins de %d g et personne ne le surveille. Confirme sur le robot (ouvre puis referme le couvercle, ou touche le bouton de l'écran).": "Erhitzen aus der Ferne abgelehnt: Der Topf enthält weniger als %d g und niemand beaufsichtigt ihn. Bestätigen Sie am Roboter (Deckel öffnen und wieder schließen oder die Taste auf dem Bildschirm antippen).",
-  "Arrêté : touche Reprendre pour lancer l'étape suivante.": "Gestoppt: Tippe auf Fortsetzen, um den nächsten Schritt zu starten."
+  "Arrêté : touche Reprendre pour lancer l'étape suivante.": "Gestoppt: Tippe auf Fortsetzen, um den nächsten Schritt zu starten.",
+  "Avec la lame seulement : retire le fouet avant.": "Nur mit dem Messer: Nimm vorher den Rühraufsatz heraus.",
+  "C'est noté : le bol n'est pas chaud, jusqu'à la prochaine chauffe.": "Notiert: Der Topf ist nicht heiß, bis zum nächsten Erhitzen.",
+  "Balance douteuse : repèse le bol vide (Entretien)": "Waage zweifelhaft: leeren Topf neu wiegen (Wartung)"
 }
