@@ -154,7 +154,7 @@ class WebService(
      */
     private fun control(b: Map<String, Any?>): WebBackend.Outcome {
         val action = str(b["action"])
-        if (action in setOf("added", "resume", "skip", "timer") && controlWouldHeat(action)) remoteHeatRefusal(snapshot())?.let { return it }
+        if (action in setOf("added", "resume", "skip", "timer") && controlWouldHeat(action)) remoteHeatRefusal(snapshot(), gesture = true)?.let { return it }
         return engine.control(action, (b["minutes"])?.let { num(it) }).toOutcome()
     }
 
@@ -236,9 +236,21 @@ class WebService(
      * Rissoler) : `warm`, `manual`, `cook` quand l'étape de départ chauffe ou qu'une chauffe s'enchaîne
      * derrière sans geste, et `control` quand un geste du téléphone en fait partir une. Pas sur un mixage
      * à froid, qui n'a rien à prouver, ni pour une recette lancée sur l'écran du robot.
+     *
+     * Avant les trois : **référence de balance douteuse** (`scaleReferenceDoubtful`, net franchement négatif).
+     * Le contrôleur publie alors `weightKnown = true` et `netLoadG = null`, et aucune des trois raisons ne
+     * parlait : un bol plein taré par l'appli d'origine puis vidé lit −600 g, et la chauffe partait à vide.
+     *
+     * [gesture] : le refus vise un geste (« J'ai ajouté », « Reprendre »…) d'une recette **déjà lancée** —
+     * le message ne dit donc pas de la lancer depuis le robot, mais d'y confirmer le geste.
      */
-    private fun remoteHeatRefusal(s: Snapshot): WebBackend.Outcome? {
+    private fun remoteHeatRefusal(s: Snapshot, gesture: Boolean = false): WebBackend.Outcome? {
         SafetyPolicy.checkDryHeatStart(s.heatLoad)?.let { return err(409, it.message, SafetyPolicy.DRY_HEAT) }
+        if (s.scaleReferenceDoubtful) return err(
+            409,
+            tr("Balance douteuse : d'ici je ne peux pas savoir ce que contient le bol. Sur le robot, Robot › Entretien › « Peser le bol vide », puis réessaie."),
+            WEIGHT_UNSUPERVISED,
+        )
         if (!s.weightKnown) return err(
             409,
             tr("Poids inconnu : d'ici je ne peux pas voir si le bol est vide. Sur le robot, Robot › Entretien › « Peser le bol vide », puis réessaie."),
@@ -250,7 +262,8 @@ class WebService(
         val net = s.netLoadG
         if (net != null && net < Limits.MIN_HEAT_LOAD_G) return err(
             409,
-            tr("Chauffe à distance refusée : le bol contient moins de %d g et personne ne le surveille. Lance-la depuis l'écran du robot.", Limits.MIN_HEAT_LOAD_G),
+            if (gesture) tr("Chauffe à distance refusée : le bol contient moins de %d g et personne ne le surveille. Confirme sur le robot (ouvre puis referme le couvercle, ou touche le bouton de l'écran).", Limits.MIN_HEAT_LOAD_G)
+            else tr("Chauffe à distance refusée : le bol contient moins de %d g et personne ne le surveille. Lance-la depuis l'écran du robot.", Limits.MIN_HEAT_LOAD_G),
             WEIGHT_UNSUPERVISED,
         )
         return null

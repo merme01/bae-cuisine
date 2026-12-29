@@ -535,4 +535,48 @@ class CookRoutesTest {
         assertEquals(WebService.WEIGHT_UNSUPERVISED, json(post("/api/control", "{\"action\":\"resume\"}", t))["code"])
         assertNull(engine.control("resume"))
     }
+
+    /**
+     * Référence de balance douteuse (net franchement négatif) : le contrôleur publie `weightKnown = true` mais
+     * `netLoadG = null`. Cas réel : l'appli d'origine a taré un bol plein, la personne le vide, le net lit
+     * −600 g. Aucune des trois raisons ne parlait et une chauffe lancée d'ici partait sur un bol vide.
+     * Toutes les chauffes à distance — lancement, manuel, maintien, gestes — refusent.
+     */
+    @Test fun aDoubtfulScaleReferenceRefusesEveryRemoteHeat() {
+        fondre()
+        val t = token()
+        snap = snap.copy(weightG = 600, weightKnown = true, netLoadG = 600); engine.tick(0, snap)
+        assertEquals(200, post("/api/cook", "{\"id\":\"fondre\"}", t).status)
+        assertEquals("add", engine.view()!!["phase"])
+        snap = snap.copy(weightG = -600, weightKnown = true, netLoadG = null, scaleReferenceDoubtful = true); engine.tick(100, snap)
+        val geste = post("/api/control", "{\"action\":\"added\"}", t)
+        assertEquals(409, geste.status)
+        assertEquals(WebService.WEIGHT_UNSUPERVISED, json(geste)["code"])
+        assertTrue((json(geste)["error"] as String).contains("Peser le bol vide"))
+        assertEquals("add", engine.view()!!["phase"])
+        engine.abort(); engine.control("clear")
+        repeat(60) { engine.tick(200 + it * 100L, snap) }
+        assertEquals(409, post("/api/warm", "{\"minutes\":20}", t).status)
+        assertEquals(409, post("/api/manual", "{\"program\":\"manuel\",\"seconds\":600,\"speed\":2,\"tempC\":100}", t).status)
+        assertEquals(409, post("/api/cook", "{\"id\":\"soupe\",\"at\":1}", t).status)
+        // un mixage à froid n'a rien à prouver
+        assertEquals(200, post("/api/manual", "{\"program\":\"manuel\",\"seconds\":10,\"speed\":2}", t).status)
+    }
+
+    /**
+     * W2-5 : un geste du téléphone refusé pendant une recette qui tourne déjà ne dit pas « Lance-la depuis
+     * l'écran du robot » : la recette est lancée, le bon geste est de confirmer sur le robot.
+     */
+    @Test fun aRefusedGestureSaysToConfirmOnTheRobotNotToLaunch() {
+        fondre()
+        val t = token()
+        snap = snap.copy(weightG = 600, weightKnown = true, netLoadG = 600); engine.tick(0, snap)
+        assertEquals(200, post("/api/cook", "{\"id\":\"fondre\"}", t).status)
+        snap = snap.copy(weightG = 80, netLoadG = 80); engine.tick(100, snap)
+        val r = json(post("/api/control", "{\"action\":\"added\"}", t))
+        val msg = r["error"] as String
+        assertFalse(msg, msg.contains("Lance-la"))
+        assertTrue(msg, msg.contains("Confirme sur le robot"))
+        assertEquals(WebService.WEIGHT_UNSUPERVISED, r["code"])
+    }
 }

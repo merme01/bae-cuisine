@@ -1474,5 +1474,7 @@
   "La base moteur ne répond pas : réessaie dans un instant": "Die Motorbasis antwortet nicht: Versuche es gleich noch einmal",
   "Accord noté : maintiens de nouveau Turbo pour le lancer.": "Zustimmung gespeichert: Halte Turbo erneut gedrückt, um ihn zu starten.",
   "Seconde pesée abandonnée : sans elle, le poids reste inconnu couvercle posé, donc pendant toute chauffe. Refais « Peser le bol vide » jusqu'au bout.": "Zweite Wägung abgebrochen: Ohne sie bleibt das Gewicht mit Deckel unbekannt, also bei jedem Erhitzen. Führe „Leere Schüssel wiegen“ noch einmal bis zum Ende aus.",
-  "Cette recette a changé depuis la mise de côté : relance-la depuis le début.": "Dieses Rezept hat sich seit dem Zurückstellen geändert: Starte es von vorn."
+  "Cette recette a changé depuis la mise de côté : relance-la depuis le début.": "Dieses Rezept hat sich seit dem Zurückstellen geändert: Starte es von vorn.",
+  "Balance douteuse : d'ici je ne peux pas savoir ce que contient le bol. Sur le robot, Robot › Entretien › « Peser le bol vide », puis réessaie.": "Waage zweifelhaft: Von hier aus kann ich nicht wissen, was im Topf ist. Am Roboter: Roboter › Pflege & Reinigung › „Leeren Topf wiegen“, dann erneut versuchen.",
+  "Chauffe à distance refusée : le bol contient moins de %d g et personne ne le surveille. Confirme sur le robot (ouvre puis referme le couvercle, ou touche le bouton de l'écran).": "Erhitzen aus der Ferne abgelehnt: Der Topf enthält weniger als %d g und niemand beaufsichtigt ihn. Bestätigen Sie am Roboter (Deckel öffnen und wieder schließen oder die Taste auf dem Bildschirm antippen)."
 }
