@@ -31,13 +31,30 @@ class RootInstallTest {
     }
 
     @Test fun lancementEnArrierePlanAvecPidFinEtEffacement() {
-        val s = RootInstall.start(dir, "am start -n app.toque/app.toque.ui.MainActivity")
+        val s = RootInstall.start(dir, "am start -n app.toque/app.toque.ui.MainActivity", "app.toque")
         assertTrue(s.contains("pm install -r '$dir/maj.apk' > log 2>&1 & echo \$! > pid; wait \$!"))
-        assertTrue(s.contains("echo \"${RootInstall.END} \$?\" >> log"))
+        assertTrue(s.contains("R=\$?; echo \"${RootInstall.END} \$R\" >> log"))
         assertTrue("dossier effacé après pm", s.contains("rm -rf '$dir'"))
         assertTrue("APK effacé dès que pm a fini", s.contains(">> log; rm -f maj.apk;"))
         assertTrue(s.trimEnd().endsWith("&"))
         assertTrue(RootInstall.kill(dir).contains("kill \$(cat '$dir/pid'"))
+    }
+
+    /**
+     * Le robot installe avec le filtre `quicken`, sous lequel son interpréteur rend `null` pour des
+     * constantes de texte présentes dans le dex (mesuré : Réglages plante sous `quicken`, s'ouvre sous
+     * `speed`, même APK). Chaque `pm install` ramenant ce filtre, la recompilation doit faire partie de la
+     * même commande, avant la relance : relancée d'abord, l'appli repartirait sous `quicken`.
+     */
+    @Test fun recompilationNativeEnchaineeAvantLaRelance() {
+        val launch = "am start -n app.toque/app.toque.ui.MainActivity"
+        val s = RootInstall.start(dir, launch, "app.toque")
+        val compile = RootInstall.compile("app.toque")
+        assertEquals("cmd package compile -f -m speed 'app.toque'", compile)
+        assertTrue("recompilation présente", s.contains(compile))
+        assertTrue("seulement si pm a rendu 0", s.contains("[ \$R = 0 ] && $compile;"))
+        assertTrue("avant la relance", s.indexOf(compile) < s.indexOf(launch))
+        assertTrue("nom de paquet cité", RootInstall.compile("a'b").contains("'a'\\''b'"))
     }
 
     @Test fun etatDePmSelonSonJournal() {

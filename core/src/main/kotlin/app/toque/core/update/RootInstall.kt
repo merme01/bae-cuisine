@@ -34,13 +34,28 @@ object RootInstall {
             "cat ${quote(src)} > maj.apk && chmod 644 maj.apk && echo ok"
 
     /**
+     * Recompile l'appli en code natif. Android 8.1 installe avec le filtre `quicken` (propriété
+     * `pm.dexopt.install`), et sous ce filtre l'interpréteur du MT8167 rend `null` pour des constantes de
+     * texte bien présentes dans le dex : mesuré sur le robot, `Réglages` plante sous `quicken` et s'ouvre
+     * sous `speed`, même APK. La recompilation ne survit pas à une réinstallation (`pm install` repart du
+     * filtre d'installation), d'où son enchaînement ici après chaque `pm install`.
+     * Rien à forcer sur le Connect : son Android 6 compile déjà tout en natif à l'installation. La commande
+     * y est au pire inconnue, et [start] l'enchaîne avec `;` en jetant sa sortie : un échec n'arrête rien.
+     */
+    fun compile(pkg: String): String = "cmd package compile -f -m speed ${quote(pkg)}"
+
+    /**
      * Lance `pm install` en arrière-plan (Android arrête Bae pendant l'installation ; [launch] la relance) :
      * pid de pm dans `pid`, sortie dans `log`, puis [END] et le code quand pm a fini ; l'APK est effacé aussitôt, le
      * journal [KEEP_LOG_S] s après (l'appli le relit toutes les 2 s), puis le dossier entier.
+     * [compile] tourne entre la fin de pm et [launch], si pm a rendu 0 : l'appli est alors déjà arrêtée par
+     * Android, et elle redémarre donc d'emblée en natif (13 s mesurées sur le SKMS 1200 A1). Recompiler après
+     * un refus de pm ne ferait que recompiler la version déjà installée, c'est donc une garde de confort.
      */
-    fun start(dir: String, launch: String): String =
+    fun start(dir: String, launch: String, pkg: String): String =
         "cd ${quote(dir)} && [ -O . ] && (set -C; pm install -r ${quote("$dir/maj.apk")} > log 2>&1 & echo \$! > pid; wait \$!; " +
-            "echo \"$END \$?\" >> log; rm -f maj.apk; sleep 1; $launch > /dev/null 2>&1; sleep $KEEP_LOG_S; cd /; rm -rf ${quote(dir)}) " +
+            "R=\$?; echo \"$END \$R\" >> log; rm -f maj.apk; [ \$R = 0 ] && ${compile(pkg)}; " +
+            "sleep 1; $launch > /dev/null 2>&1; sleep $KEEP_LOG_S; cd /; rm -rf ${quote(dir)}) " +
             "< /dev/null > /dev/null 2>&1 &"
 
     /** Durée de vie du journal après la fin de pm (l'appli l'efface elle-même dès qu'elle l'a lu). */
