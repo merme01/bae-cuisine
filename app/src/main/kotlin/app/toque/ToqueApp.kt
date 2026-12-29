@@ -72,6 +72,8 @@ class ToqueApp : Application() {
                     val r = app.toque.core.machine.RootShell.run("[ -d /data/adb ] && { cmp -s ${tmp.path} $dst || { mkdir -p /data/adb/service.d && cp ${tmp.path} $dst && chmod 755 $dst && echo maj; }; }")
                     if (r.out.contains("maj")) log.write("root", "$name mis à jour")
                 }
+                // certificat de Bae pour bae-root.sh, une fois le script à jour (APP-N5, cf. RootCert)
+                if (prefs.mode == Prefs.Mode.HARDWARE) RootCert.record(this, log)
             } catch (e: Throwable) {
                 log.write("root", "scripts de démarrage : $e")
             }
