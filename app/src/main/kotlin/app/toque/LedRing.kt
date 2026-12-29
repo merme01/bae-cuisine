@@ -62,6 +62,9 @@ class LedRing(private val app: ToqueApp) {
         h.post(tick)
     }
 
+    /** Thème du repos changé dans les réglages : l'anneau le montre tout de suite. */
+    fun refresh() = wake()
+
     /** Minuteur terminé : même lumière que « c'est prêt », une minute. */
     fun notice() {
         doneAt = SystemClock.elapsedRealtime()
@@ -104,8 +107,11 @@ class LedRing(private val app: ToqueApp) {
             LedLogic.asleep(LedLogic.mode(snapshot, phase, since(doneAt), since(touchAt), since(refusedAt), since(phoneAt), ratio != null), screenOn(),
                 snapshot.hasSample && snapshot.actualTempC >= Limits.HOT_C)
         }
-        show(LedLogic.color(mode, snapshot.actualTempC, now, ratio ?: 0.0))
-        return if (mode == LedMode.TOUCH) 120L else if (LedLogic.still(mode)) 700L else 100L
+        val theme = app.prefs.ringTheme
+        show(LedLogic.color(mode, snapshot.actualTempC, now, ratio ?: 0.0, snapshot.hot, theme))
+        return if (mode == LedMode.TOUCH) 120L
+        else if (mode == LedMode.IDLE && !LedLogic.stillIdle(theme)) 150L
+        else if (LedLogic.still(mode)) 700L else 100L
     }
 
     private fun show(c: Rgb) {

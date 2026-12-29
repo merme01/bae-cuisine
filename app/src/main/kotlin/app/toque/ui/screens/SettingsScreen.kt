@@ -18,6 +18,8 @@ import app.toque.TimeSync
 import app.toque.core.i18n.I18n
 import app.toque.core.i18n.tr
 import app.toque.core.i18n.trKey
+import app.toque.core.machine.IdleColor
+import app.toque.core.machine.RingTheme
 import app.toque.core.machine.RootShell
 import app.toque.core.machine.Snapshot
 import app.toque.core.time.ZoneLookup
@@ -347,8 +349,65 @@ class SettingsScreen(a: MainActivity) : Screen(a) {
         for ((l, cue) in cues) row.addView(Ui.button(c, l, Ui.Style.SECONDARY, null, height = 50, textSize = 17f) { a.cue(cue) }, Ui.lp(Ui.WRAP, Ui.WRAP, r = 8))
         b.addView(row)
         b.addView(toggle(tr("Anneau lumineux"), a.prefs.ledRing) { a.prefs.ledRing = it }, Ui.lp(t = 22))
+        ringColors(b)
         autoSleep(b)
         note(b, tr("Bleu : tourne. Orange à rouge : chauffe. Jaune : à toi. Vert : c'est prêt. Pesée : du bleu au vert, rouge si trop. Éclats blancs : 10 dernières secondes. Bleu clair : commande du téléphone. Rouge fixe : bol chaud. Rouge clignotant : alerte."))
+    }
+
+    /**
+     * Couleur de l'anneau au repos, en pastilles, et son intensité. L'anneau la prend tout de suite
+     * (aperçu). Seul le repos se choisit : les couleurs qui disent quelque chose restent fixes (LedLogic).
+     */
+    private fun ringColors(b: LinearLayout) {
+        b.addView(Ui.text(c, tr("Couleur au repos"), 16f, Ui.TEXT2), Ui.lp(t = 18, b = 4))
+        val choices = listOf(
+            IdleColor.EMBER to tr("Braise"), IdleColor.NIGHT_BLUE to tr("Bleu nuit"), IdleColor.MINT to tr("Menthe"),
+            IdleColor.VIOLET to tr("Violet"), IdleColor.PINK to tr("Rose"), IdleColor.WARM_WHITE to tr("Blanc chaud"),
+            IdleColor.RAINBOW to tr("Arc-en-ciel"), IdleColor.OFF to tr("Éteint"))
+        val dots = ArrayList<Pair<IdleColor, View>>()
+        fun paint() {
+            val current = a.prefs.ringTheme.color
+            for ((k, v) in dots) v.background = swatch(k, k == current)
+        }
+        for (line in choices.chunked(4)) {
+            val row = Ui.horizontal(c)
+            for ((k, label) in line) {
+                val cell = Ui.vertical(c, Gravity.CENTER_HORIZONTAL)
+                cell.setPadding(0, Ui.u(6), 0, Ui.u(6))
+                val dot = View(c)
+                dots += k to dot
+                cell.addView(dot, LinearLayout.LayoutParams(Ui.u(54), Ui.u(54)))
+                cell.addView(Ui.text(c, label, 14f, Ui.TEXT2).apply { gravity = Gravity.CENTER }, Ui.lp(t = 6))
+                cell.background = Ui.pressable(Ui.round(0, 14f), 14f)
+                cell.setOnClickListener {
+                    a.prefs.ringTheme = RingTheme(k, a.prefs.ringTheme.level)
+                    paint()
+                    a.app.led.refresh()
+                }
+                row.addView(cell, LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
+            }
+            b.addView(row, Ui.lp(Ui.MATCH, Ui.WRAP, t = 6))
+        }
+        paint()
+        stepper(b, tr("Intensité au repos"), { "${a.prefs.ringTheme.level} %" }) { d ->
+            val t = a.prefs.ringTheme
+            a.prefs.ringTheme = RingTheme(t.color, t.level + d * 10)
+            a.app.led.refresh()
+        }
+        note(b, tr("Seule la lumière au repos se choisit : bol chaud, alerte, à toi, tourne et c'est prêt gardent leurs couleurs, pour qu'on les reconnaisse toujours."))
+    }
+
+    /** Pastille ronde d'une couleur de repos ; entourée quand c'est le choix actuel. */
+    private fun swatch(k: IdleColor, on: Boolean): android.graphics.drawable.Drawable {
+        val d = if (k == IdleColor.RAINBOW) android.graphics.drawable.GradientDrawable(
+            android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
+            intArrayOf(0xFFFF0000.toInt(), 0xFFFFFF00.toInt(), 0xFF00FF00.toInt(), 0xFF00FFFF.toInt(), 0xFF0000FF.toInt(), 0xFFFF00FF.toInt()))
+        else android.graphics.drawable.GradientDrawable().apply {
+            setColor(if (k == IdleColor.OFF) Ui.SURFACE3 else (0xFF000000.toInt() or (k.rgb.r shl 16) or (k.rgb.g shl 8) or k.rgb.b))
+        }
+        d.shape = android.graphics.drawable.GradientDrawable.OVAL
+        d.setStroke(Ui.u(if (on) 4 else 1), if (on) Ui.ACCENT else Ui.STROKE)
+        return d
     }
 
     /**

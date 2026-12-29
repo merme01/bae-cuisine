@@ -201,6 +201,15 @@ class Prefs(context: Context) {
             p.edit().putBoolean("ledRing", v).commit()
         }
 
+    /** Lumière de l'anneau au repos, choisie dans Sons et lumière (le reste de l'anneau ne se choisit pas). */
+    var ringTheme: app.toque.core.machine.RingTheme
+        get() = app.toque.core.machine.RingTheme(
+            app.toque.core.machine.IdleColor.of(p.getString("ringIdleColor", null)),
+            p.getInt("ringIdleLevel", app.toque.core.machine.RingTheme.DEFAULT.level))
+        set(v) {
+            p.edit().putString("ringIdleColor", v.color.name).putInt("ringIdleLevel", v.level).apply()
+        }
+
     /** Poids du couvercle, appris en l'ouvrant (0 : pas encore). */
     var lidWeight: Int
         get() = p.getInt("lidWeight", 0)

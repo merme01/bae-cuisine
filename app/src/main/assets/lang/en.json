@@ -1426,5 +1426,15 @@
   "Coupé : il faut un câble USB pour ADB.": "Off: ADB needs a USB cable.",
   "Mise en veille automatique": "Automatic sleep",
   "Jamais": "Never",
-  "L'écran s'éteint après ce délai sans toucher le robot, jamais pendant une cuisson, une recette ou sur un bol chaud. L'anneau lumineux s'éteint avec lui, sauf pour une alerte ou un bol chaud.": "The screen turns off after this delay without touching the robot, never during cooking, a recipe or with a hot bowl. The light ring turns off with it, except for an alert or a hot bowl."
+  "L'écran s'éteint après ce délai sans toucher le robot, jamais pendant une cuisson, une recette ou sur un bol chaud. L'anneau lumineux s'éteint avec lui, sauf pour une alerte ou un bol chaud.": "The screen turns off after this delay without touching the robot, never during cooking, a recipe or with a hot bowl. The light ring turns off with it, except for an alert or a hot bowl.",
+  "Couleur au repos": "Colour at rest",
+  "Braise": "Ember",
+  "Bleu nuit": "Night blue",
+  "Violet": "Violet",
+  "Rose": "Pink",
+  "Blanc chaud": "Warm white",
+  "Arc-en-ciel": "Rainbow",
+  "Éteint": "Off",
+  "Intensité au repos": "Brightness at rest",
+  "Seule la lumière au repos se choisit : bol chaud, alerte, à toi, tourne et c'est prêt gardent leurs couleurs, pour qu'on les reconnaisse toujours.": "Only the resting light can be chosen: hot bowl, alert, your turn, running and ready keep their colours, so they are always recognised."
 }
