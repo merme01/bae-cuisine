@@ -201,6 +201,22 @@ class Prefs(context: Context) {
             p.edit().putBoolean("ledRing", v).commit()
         }
 
+    /** Délai de mise en veille déjà posé par Bae (défaut de 5 min) ou choisi par la personne : on n'y touche plus. */
+    var screenSleepSet: Boolean
+        get() = p.getBoolean("screenSleepSet", false)
+        set(v) {
+            p.edit().putBoolean("screenSleepSet", v).apply()
+        }
+
+    /** Lumière de l'anneau au repos, choisie dans Sons et lumière (le reste de l'anneau ne se choisit pas). */
+    var ringTheme: app.toque.core.machine.RingTheme
+        get() = app.toque.core.machine.RingTheme(
+            app.toque.core.machine.IdleColor.of(p.getString("ringIdleColor", null)),
+            p.getInt("ringIdleLevel", app.toque.core.machine.RingTheme.DEFAULT.level))
+        set(v) {
+            p.edit().putString("ringIdleColor", v.color.name).putInt("ringIdleLevel", v.level).apply()
+        }
+
     /** Poids du couvercle, appris en l'ouvrant (0 : pas encore). */
     var lidWeight: Int
         get() = p.getInt("lidWeight", 0)
@@ -258,6 +274,32 @@ class Prefs(context: Context) {
         get() = p.getLong("lastCrashMs", 0)
         set(v) {
             p.edit().putLong("lastCrashMs", v).commit()
+        }
+
+    /** Minuteur de cuisine : lancé à / fin à (horloge `elapsedRealtime`), et sa durée (UI-N1). */
+    var timerStartAt: Long
+        get() = p.getLong("timerStartAt", 0)
+        set(v) {
+            p.edit().putLong("timerStartAt", v).commit()
+        }
+
+    var timerEndAt: Long
+        get() = p.getLong("timerEndAt", 0)
+        set(v) {
+            p.edit().putLong("timerEndAt", v).commit()
+        }
+
+    var timerMinutes: Int
+        get() = p.getInt("timerMinutes", 0)
+        set(v) {
+            p.edit().putInt("timerMinutes", v).commit()
+        }
+
+    /** Démarrage du robot où le minuteur a été lancé (`boot_id`) : un minuteur d'un autre démarrage est oublié. */
+    var timerBootId: String
+        get() = p.getString("timerBootId", "") ?: ""
+        set(v) {
+            p.edit().putString("timerBootId", v).commit()
         }
 
     var welcomeDone: Boolean

@@ -75,6 +75,11 @@
             android:name=".recipes.SyncAlarm"
             android:exported="false" />
 
+        <!-- Fin du minuteur de cuisine, tablette endormie comprise (UI-N1). -->
+        <receiver
+            android:name=".ui.TimerAlarm"
+            android:exported="false" />
+
         <receiver
             android:name=".update.InstallResultReceiver"
             android:exported="false" />

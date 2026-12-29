@@ -44,16 +44,84 @@ class LedLogicTest {
         assertEquals(255, LedLogic.weigh(1.0, 0).g)
         assertEquals(0, LedLogic.weigh(1.2, 0).g)
         assertEquals(0, LedLogic.weigh(0.0, 0).r)
-        assertEquals(0, LedLogic.color(LedMode.IDLE, 80, 0).g)
+        assertEquals(0, LedLogic.color(LedMode.IDLE, 80, 0, 0.0, hot = true).g)
     }
 
     @Test fun colorsStayInRange() {
         for (m in LedMode.values()) for (t in 0L..5_000L step 37) for (c in listOf(0, 22, 60, 130, 400)) {
-            val k = LedLogic.color(m, c, t)
+            val k = LedLogic.color(m, c, t, 0.0, hot = c >= 60)
             assertTrue("$m $k", k.r in 0..255 && k.g in 0..255 && k.b in 0..255)
         }
         assertEquals(255, LedLogic.heat(130).r)
         assertEquals(0, LedLogic.heat(130).g)
         assertEquals(255, LedLogic.heat(20).b)
+    }
+
+    @Test fun ringGoesDarkWithTheScreenWhenNothingIsHappening() {
+        for (m in listOf(LedMode.IDLE, LedMode.TOUCH, LedMode.DONE, LedMode.ATTENTION))
+            assertEquals("$m écran éteint", LedMode.OFF, LedLogic.asleep(m, screenOn = false, measuredHot = false))
+        // écran allumé : rien ne change
+        assertEquals(LedMode.IDLE, LedLogic.asleep(LedMode.IDLE, screenOn = true, measuredHot = false))
+    }
+
+    @Test fun aSleepingScreenNeverHidesWhatMatters() {
+        // ce qui demande de l'attention ou signale un danger reste visible, écran éteint ou non
+        for (m in listOf(LedMode.FAULT, LedMode.HOT_LID, LedMode.REFUSED, LedMode.WEIGHING, LedMode.COUNTDOWN,
+                LedMode.PHONE, LedMode.YOUR_TURN, LedMode.PAUSED, LedMode.HEATING, LedMode.RUNNING))
+            assertEquals("$m écran éteint", m, LedLogic.asleep(m, screenOn = false, measuredHot = false))
+        // au repos sur un bol dont la chaleur est mesurée, le rouge « ne touche pas le fond » reste allumé
+        assertEquals(LedMode.IDLE, LedLogic.asleep(LedMode.IDLE, screenOn = false, measuredHot = true))
+    }
+
+    @Test fun aPresumedHotBowlDoesNotKeepTheRingLitWhileTheScreenSleeps() {
+        // Smart : la présomption reste armée au repos ; elle ne doit pas empêcher l'anneau de s'éteindre
+        // (constaté le 29/12). L'écran rallumé, le mode d'origine revient tel quel.
+        assertEquals(LedMode.OFF, LedLogic.asleep(LedMode.IDLE, screenOn = false, measuredHot = false))
+        assertEquals(LedMode.IDLE, LedLogic.asleep(LedMode.IDLE, screenOn = true, measuredHot = false))
+    }
+
+    @Test fun everyChannelIsReallyWrittenEvenZero() {
+        // « echo 0>f » n'écrit rien (redirection du descripteur 0) : l'espace avant « > » est obligatoire
+        val line = LedLogic.shellLine(app.toque.core.machine.Rgb(0, 7, 255), "/sys/class/leds")
+        assertEquals("echo 0 > /sys/class/leds/red/brightness; echo 7 > /sys/class/leds/green/brightness; echo 255 > /sys/class/leds/blue/brightness\n", line)
+        assertTrue(!Regex("""\d>""").containsMatchIn(line))
+    }
+
+    @Test fun theDefaultIdleLightIsTheEmberOfBefore() {
+        // sans thème choisi, rien ne change : la braise orange à 35 %
+        assertEquals(LedLogic.color(LedMode.IDLE, 20, 0, 0.0, hot = false),
+            LedLogic.color(LedMode.IDLE, 20, 0, 0.0, hot = false, theme = app.toque.core.machine.RingTheme.DEFAULT))
+        assertEquals(app.toque.core.machine.Rgb(89, 25, 0), LedLogic.color(LedMode.IDLE, 20, 0, 0.0, hot = false))
+    }
+
+    @Test fun theChosenIdleColourAndLevelOnlyChangeTheRestingLight() {
+        val violet = app.toque.core.machine.RingTheme(app.toque.core.machine.IdleColor.VIOLET, 100)
+        assertEquals(app.toque.core.machine.IdleColor.VIOLET.rgb, LedLogic.color(LedMode.IDLE, 20, 0, 0.0, hot = false, theme = violet))
+        val dim = app.toque.core.machine.RingTheme(app.toque.core.machine.IdleColor.VIOLET, 10)
+        assertTrue(LedLogic.color(LedMode.IDLE, 20, 0, 0.0, hot = false, theme = dim).b < 40)
+        // les couleurs qui ont un sens ne bougent pas, quel que soit le thème
+        for (m in LedMode.values().filter { it != LedMode.IDLE })
+            assertEquals("$m", LedLogic.color(m, 90, 1234, 0.5, hot = true), LedLogic.color(m, 90, 1234, 0.5, hot = true, theme = violet))
+        // bol chaud au repos : le rouge « ne touche pas le fond », pas la couleur choisie
+        assertEquals(LedLogic.color(LedMode.IDLE, 20, 0, 0.0, hot = true), LedLogic.color(LedMode.IDLE, 20, 0, 0.0, hot = true, theme = violet))
+    }
+
+    @Test fun rainbowTurnsSlowlyAndOffIsDark() {
+        val rainbow = app.toque.core.machine.RingTheme(app.toque.core.machine.IdleColor.RAINBOW, 100)
+        val a = LedLogic.color(LedMode.IDLE, 20, 0, 0.0, hot = false, theme = rainbow)
+        val b = LedLogic.color(LedMode.IDLE, 20, app.toque.core.machine.RingTheme.RAINBOW_MS / 3, 0.0, hot = false, theme = rainbow)
+        assertTrue(a != b)
+        assertTrue(!LedLogic.stillIdle(rainbow))
+        assertTrue(LedLogic.stillIdle(app.toque.core.machine.RingTheme.DEFAULT))
+        val off = app.toque.core.machine.RingTheme(app.toque.core.machine.IdleColor.OFF, 100)
+        assertEquals(app.toque.core.machine.Rgb(0, 0, 0), LedLogic.color(LedMode.IDLE, 20, 0, 0.0, hot = false, theme = off))
+    }
+
+    @Test fun aStoredThemeIsReadBackAndAnUnknownOneFallsBackToTheDefault() {
+        assertEquals(app.toque.core.machine.IdleColor.MINT, app.toque.core.machine.IdleColor.of("MINT"))
+        assertEquals(app.toque.core.machine.IdleColor.EMBER, app.toque.core.machine.IdleColor.of("n'importe quoi"))
+        assertEquals(app.toque.core.machine.IdleColor.EMBER, app.toque.core.machine.IdleColor.of(null))
+        assertEquals(10, app.toque.core.machine.RingTheme(app.toque.core.machine.IdleColor.MINT, -5).level)
+        assertEquals(100, app.toque.core.machine.RingTheme(app.toque.core.machine.IdleColor.MINT, 500).level)
     }
 }

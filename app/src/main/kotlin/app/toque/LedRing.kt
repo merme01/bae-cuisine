@@ -6,6 +6,7 @@ import android.os.SystemClock
 import app.toque.core.machine.JobState
 import app.toque.core.machine.LedLogic
 import app.toque.core.machine.LedMode
+import app.toque.core.machine.Limits
 import app.toque.core.machine.Rgb
 import app.toque.core.machine.Snapshot
 import app.toque.web.WebControl
@@ -38,6 +39,13 @@ class LedRing(private val app: ToqueApp) {
     }
 
     fun start() {
+        // écran éteint ou rallumé : l'anneau suit tout de suite, sans attendre l'image suivante
+        try {
+            val f = android.content.IntentFilter().apply { addAction(android.content.Intent.ACTION_SCREEN_OFF); addAction(android.content.Intent.ACTION_SCREEN_ON) }
+            app.registerReceiver(object : android.content.BroadcastReceiver() {
+                override fun onReceive(c: android.content.Context, i: android.content.Intent) = wake()
+            }, f)
+        } catch (_: Throwable) {}
         app.machine.onSnapshot { s ->
             if (s.state == JobState.FINISHED && lastState != JobState.FINISHED) doneAt = SystemClock.elapsedRealtime()
             if (s.running) doneAt = 0L
@@ -53,6 +61,9 @@ class LedRing(private val app: ToqueApp) {
         h.removeCallbacks(tick)
         h.post(tick)
     }
+
+    /** Thème du repos changé dans les réglages : l'anneau le montre tout de suite. */
+    fun refresh() = wake()
 
     /** Minuteur terminé : même lumière que « c'est prêt », une minute. */
     fun notice() {
@@ -72,6 +83,11 @@ class LedRing(private val app: ToqueApp) {
         h.post(tick)
     }
 
+    /** Écran allumé ? En cas de doute, oui : l'anneau garde alors sa lumière habituelle. */
+    private fun screenOn(): Boolean = try {
+        (app.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager).isInteractive
+    } catch (_: Throwable) { true }
+
     /** Part du poids demandé déjà versée (null : pas de pesée en cours). */
     private fun weighed(): Double? {
         val add = (WebControl.run()?.get("add") as? Map<*, *>) ?: return null
@@ -88,16 +104,20 @@ class LedRing(private val app: ToqueApp) {
         else {
             fun since(at: Long) = if (at > 0) now - at else -1
             ratio = if (phase == "add") try { weighed() } catch (_: Throwable) { null } else null
-            LedLogic.mode(snapshot, phase, since(doneAt), since(touchAt), since(refusedAt), since(phoneAt), ratio != null)
+            LedLogic.asleep(LedLogic.mode(snapshot, phase, since(doneAt), since(touchAt), since(refusedAt), since(phoneAt), ratio != null), screenOn(),
+                snapshot.hasSample && snapshot.actualTempC >= Limits.HOT_C)
         }
-        show(LedLogic.color(mode, snapshot.actualTempC, now, ratio ?: 0.0))
-        return if (mode == LedMode.TOUCH) 120L else if (LedLogic.still(mode)) 700L else 100L
+        val theme = app.prefs.ringTheme
+        show(LedLogic.color(mode, snapshot.actualTempC, now, ratio ?: 0.0, snapshot.hot, theme))
+        return if (mode == LedMode.TOUCH) 120L
+        else if (mode == LedMode.IDLE && !LedLogic.stillIdle(theme)) 150L
+        else if (LedLogic.still(mode)) 700L else 100L
     }
 
     private fun show(c: Rgb) {
         if (c == shown) return
         val o = out ?: open() ?: return
-        o.write(("echo ${c.r}>$L/red/brightness;echo ${c.g}>$L/green/brightness;echo ${c.b}>$L/blue/brightness\n").toByteArray())
+        o.write(LedLogic.shellLine(c, L).toByteArray())
         o.flush()
         shown = c
         failures = 0
