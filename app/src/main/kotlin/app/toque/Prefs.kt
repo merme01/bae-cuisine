@@ -279,6 +279,13 @@ class Prefs(context: Context) {
             p.edit().putInt("timerMinutes", v).commit()
         }
 
+    /** Démarrage du robot où le minuteur a été lancé (`boot_id`) : un minuteur d'un autre démarrage est oublié. */
+    var timerBootId: String
+        get() = p.getString("timerBootId", "") ?: ""
+        set(v) {
+            p.edit().putString("timerBootId", v).commit()
+        }
+
     var welcomeDone: Boolean
         get() = p.getBoolean("welcomeDone", false)
         set(v) {

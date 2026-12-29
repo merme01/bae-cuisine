@@ -19,8 +19,22 @@ import app.toque.core.i18n.tr
 object TimerRestore {
     enum class Action { NONE, FIRE, ARM }
 
-    fun decide(startAt: Long, endAt: Long, now: Long): Action = when {
+    /** Identifiant de ce démarrage du robot (change à chaque démarrage), vide s'il est illisible. */
+    fun bootId(): String = try {
+        java.io.File("/proc/sys/kernel/random/boot_id").readText().trim()
+    } catch (_: Throwable) {
+        ""
+    }
+
+    /**
+     * [savedBoot] / [currentBoot] : identifiant du démarrage au lancement du minuteur et maintenant
+     * ([bootId]). Différents ⇒ minuteur d'un autre démarrage, oublié, même si les instants paraissent
+     * cohérents (lancé tôt après un démarrage, Bae rouverte plus tard après le suivant). Vide (illisible,
+     * ou réglage d'une version qui ne le gardait pas) : la règle des instants seule.
+     */
+    fun decide(startAt: Long, endAt: Long, now: Long, savedBoot: String = "", currentBoot: String = ""): Action = when {
         endAt <= 0L || startAt < 0L || endAt <= startAt -> Action.NONE
+        savedBoot.isNotEmpty() && currentBoot.isNotEmpty() && savedBoot != currentBoot -> Action.NONE
         // lancé « dans le futur » : c'était avant un redémarrage du robot, l'échéance ne veut plus rien dire
         startAt > now -> Action.NONE
         endAt <= now -> Action.FIRE
@@ -58,7 +72,7 @@ object KitchenTimer {
         restored = true
         val prefs = Prefs(context)
         val now = SystemClock.elapsedRealtime()
-        when (TimerRestore.decide(prefs.timerStartAt, prefs.timerEndAt, now)) {
+        when (TimerRestore.decide(prefs.timerStartAt, prefs.timerEndAt, now, prefs.timerBootId, TimerRestore.bootId())) {
             TimerRestore.Action.NONE -> if (prefs.timerEndAt != 0L) clear(prefs)
             TimerRestore.Action.FIRE -> { endAt = prefs.timerEndAt; minutes = prefs.timerMinutes; fired(context) }
             TimerRestore.Action.ARM -> {
@@ -76,7 +90,7 @@ object KitchenTimer {
         minutes = min
         val now = SystemClock.elapsedRealtime()
         endAt = now + min * 60_000L
-        Prefs(context).apply { timerStartAt = now; timerEndAt = endAt; timerMinutes = min }
+        Prefs(context).apply { timerBootId = TimerRestore.bootId(); timerStartAt = now; timerEndAt = endAt; timerMinutes = min }
         main.postDelayed(fire, min * 60_000L)
         alarm(context, endAt)
     }
@@ -93,7 +107,7 @@ object KitchenTimer {
         if (endAt == 0L) {
             // alarme reçue par un processus neuf (interface tuée) : l'état est dans les réglages
             val p = Prefs(context)
-            if (TimerRestore.decide(p.timerStartAt, p.timerEndAt, SystemClock.elapsedRealtime()) != TimerRestore.Action.FIRE) return
+            if (TimerRestore.decide(p.timerStartAt, p.timerEndAt, SystemClock.elapsedRealtime(), p.timerBootId, TimerRestore.bootId()) != TimerRestore.Action.FIRE) return
             minutes = p.timerMinutes
         }
         main.removeCallbacks(fire)
