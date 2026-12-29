@@ -6,32 +6,37 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class ScreenSleepTest {
-    @Test fun choicesGoFromNeverToHalfAnHour() {
-        assertEquals(listOf(0, 1, 2, 5, 10, 15, 30), ScreenSleep.CHOICES_MIN)
+    @Test fun choicesGoFromHalfAMinuteToNever() {
+        assertEquals(listOf(30, 60, 120, 300, 600, 900, 1800, 0), ScreenSleep.CHOICES_S)
     }
 
     @Test fun androidTimeoutOfEachChoice() {
-        assertEquals(60_000, ScreenSleep.timeoutMs(1))
-        assertEquals(30 * 60_000, ScreenSleep.timeoutMs(30))
+        assertEquals(30_000, ScreenSleep.timeoutMs(30))
+        assertEquals(30 * 60_000, ScreenSleep.timeoutMs(1800))
         // « Jamais » : la plus grande valeur qu'Android accepte
         assertEquals(Int.MAX_VALUE, ScreenSleep.timeoutMs(0))
     }
 
-    @Test fun stepsWalkTheListAndStopAtItsEnds() {
-        assertEquals(10, ScreenSleep.step(5, +1))
-        assertEquals(2, ScreenSleep.step(5, -1))
-        assertEquals(30, ScreenSleep.step(30, +1))
-        assertEquals(0, ScreenSleep.step(0, -1))
-        // une valeur hors liste (réglée par Android, pas par Bae) repart du choix le plus proche au-dessus
-        assertEquals(5, ScreenSleep.step(3, +1))
-        assertEquals(2, ScreenSleep.step(3, -1))
+    @Test fun androidValueReadBackAsWhatAndroidApplies() {
+        assertEquals(600, ScreenSleep.secondsOf(600_000))
+        assertEquals(0, ScreenSleep.secondsOf(Int.MAX_VALUE))
+        // mesuré sur le Smart de référence : 0, qu'Android applique comme son minimum de 10 s
+        assertEquals(10, ScreenSleep.secondsOf(0))
+        assertEquals(15, ScreenSleep.secondsOf(15_000))
+        assertNull(ScreenSleep.secondsOf(-1))
     }
 
-    @Test fun androidValueReadBack() {
-        assertEquals(10, ScreenSleep.minutesOf(600_000))
-        assertEquals(0, ScreenSleep.minutesOf(Int.MAX_VALUE))
-        // 30 s ou 45 s, réglés hors de Bae : arrondis à la minute du dessus pour l'affichage
-        assertEquals(1, ScreenSleep.minutesOf(30_000))
-        assertNull(ScreenSleep.minutesOf(-1))
+    @Test fun stepsWalkFromShortToLongAndStopAtTheEnds() {
+        assertEquals(600, ScreenSleep.step(300, +1))
+        assertEquals(120, ScreenSleep.step(300, -1))
+        assertEquals(0, ScreenSleep.step(1800, +1))
+        assertEquals(1800, ScreenSleep.step(0, -1))
+        assertEquals(0, ScreenSleep.step(0, +1))
+        assertEquals(30, ScreenSleep.step(30, -1))
+        // hors liste : le plancher de 10 s d'Android, puis une valeur réglée ailleurs
+        assertEquals(30, ScreenSleep.step(10, +1))
+        assertEquals(10, ScreenSleep.step(10, -1))
+        assertEquals(300, ScreenSleep.step(180, +1))
+        assertEquals(120, ScreenSleep.step(180, -1))
     }
 }

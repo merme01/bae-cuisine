@@ -357,15 +357,18 @@ class SettingsScreen(a: MainActivity) : Screen(a) {
      */
     private fun autoSleep(b: LinearLayout) {
         val read = try { android.provider.Settings.System.getInt(c.contentResolver, android.provider.Settings.System.SCREEN_OFF_TIMEOUT, -1) } catch (_: Throwable) { -1 }
-        var minutes = app.toque.core.time.ScreenSleep.minutesOf(read) ?: 0
+        var seconds = app.toque.core.time.ScreenSleep.secondsOf(read) ?: 0
         val lock = Any()
-        stepper(b, tr("Mise en veille automatique"), { if (minutes == 0) tr("Jamais") else tr("%d min", minutes) }) { d ->
-            minutes = app.toque.core.time.ScreenSleep.step(minutes, d)
+        fun label(sec: Int) = when { sec == 0 -> tr("Jamais"); sec < 60 -> tr("%d s", sec); else -> tr("%d min", sec / 60) }
+        stepper(b, tr("Mise en veille automatique"), { label(seconds) }) { d ->
+            seconds = app.toque.core.time.ScreenSleep.step(seconds, d)
             Thread({
                 synchronized(lock) {
-                    val ms = app.toque.core.time.ScreenSleep.timeoutMs(minutes)
+                    // la dernière valeur choisie, pas celle de cet appui : des appuis rapprochés s'écrivent dans l'ordre
+                    val chosen = seconds
+                    val ms = app.toque.core.time.ScreenSleep.timeoutMs(chosen)
                     val ok = RootShell.run("settings put system screen_off_timeout $ms").ok
-                    a.app.log.write("réglages", if (ok) "mise en veille automatique : ${if (minutes == 0) "jamais" else "$minutes min"}" else "mise en veille automatique : accès root refusé")
+                    a.app.log.write("réglages", if (ok) "mise en veille automatique : ${if (chosen == 0) "jamais" else "$chosen s"}" else "mise en veille automatique : accès root refusé")
                     if (!ok) b.post { a.toast(tr("Accès root refusé (Magisk installé et autorisé ?)"), Ui.WARN) }
                 }
             }, "bae-veille-auto").start()
