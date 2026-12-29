@@ -2,7 +2,11 @@
 
 > Bae best bae cuisine is a fork of Toque (Wuki60/MrCuisineVibeConnect). The Android package is still `app.toque`
 > and the default work folder is still `C:\Toque`; the file to install is `BaeCuisine-X.Y.Z.apk` from this repository's releases.
-> From Linux or macOS: root with Toque's `toque-setup.sh`, then `sh tools/install-robot.sh`.
+> From Linux or macOS, **Connect SKMC 1200 only, never a Smart**: root with Toque's `toque-setup.sh` (an external script,
+> not part of this repository and not audited here: it has none of the Connect/Smart checks of `toque-setup.ps1`),
+> then `sh tools/install-robot.sh`. A **Smart (SKMS 1200 A1)** must never go through `toque-setup.sh`: its Connect
+> partition addresses would destroy a Smart. Go to *[The Smart branch](#the-smart-branch-skms-1200-a1)*; once the Smart
+> is rooted by hand, `sh tools/install-robot.sh <apk> <robot IP>` installs the app on it.
 
 This file is for an AI agent (Claude, ChatGPT, Copilot…) that a person has pointed at this
 repository with a request such as *"Install Bae on my Monsieur Cuisine Connect"*. It is the
@@ -166,6 +170,9 @@ operation in the window — with a computer-use tool, or by guiding the person:
 | Bae shows "Base absente" / no motor link | Magisk busybox missing | `install` again (it runs `tools/robot/setup-root.sh`) |
 | Stuck in the stock app (no Home/Back buttons on this robot) | Normal | Floating **Back to Bae** button, or `adb shell am start -n app.toque/.ui.MainActivity` |
 | `Bae s'est vu refuser les droits` toasts | Magisk policy | `install` again (it allows Bae in Magisk's database) |
+| The robot asks "which home app?" at every restart | Bae also declares `category.HOME`, and no home app is chosen | `adb shell "su -c 'cmd package set-home-activity <stock package>'"`, then choose the startup from Bae › Settings › Advanced › Startup |
+| Nothing but Bae after a restart, no way off the screen, and Bae never came up | Bae was made the home app and does not start | It gives itself up: `/data/adb/service.d/bae-home.sh` hands the home back to the stock app two minutes after a boot in which Bae neither wrote its token nor was the activity on screen |
+| Bae is **on screen but unresponsive** (frozen), no way off it | Same home app, but Android answers that Bae *is* the resumed activity | **The net deliberately does not rescue this one**: that same check is what tells a slow start-up from a broken one. Only the adb way out works: `adb connect <IP>:5555` then `adb shell "su -c 'cmd package set-home-activity <stock package>'"`, `adb reboot` |
 
 ## Undo
 

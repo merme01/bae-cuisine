@@ -483,6 +483,60 @@ function limited(key, max, windowMs) {
 setInterval(() => { const now = Date.now(); for (const [k, b] of buckets) if (now > b.reset) buckets.delete(k); }, 60000);
 let pairFails = 0, pairFailsReset = 0;   // garde-fou global contre un balayage des 10 000 codes
 
+// ------------------------------------------------------------------ mise à jour envoyée depuis le PC (simulée)
+// Mêmes contrôles que le robot (ApkUploadRoute.kt, core/.../update/ApkUpload.kt) : appareil appairé, type APK, longueur
+// obligatoire, 64 Mo au plus, un seul envoi à la fois (le second est refusé), oubli au bout de 5 min. Rien n'est installé :
+// le corps est lu (SHA-256) puis jeté ; la « vérification » demande une archive ZIP (« PK ») ; l'écran du robot se
+// simule par POST /api/sim {action:"update", answer:"install"|"refuse"}.
+const UPD_TYPE = "application/vnd.android.package-archive", UPD_MAX = 64 * 1024 * 1024, UPD_EXPIRY = 5 * 60000;
+let simVersion = "dev", simCode = 1;
+let upd = { state: "idle" };
+function updDevice(ua) { ua = String(ua || ""); return /iPhone/.test(ua) ? "iPhone" : /iPad/.test(ua) ? "iPad" : /Android/.test(ua) ? "Android" : /Windows|Macintosh|Linux|CrOS/.test(ua) ? "Ordinateur" : "Appareil inconnu"; }
+function updView() {
+  if (upd.state === "waiting" && Date.now() > upd.expiresAt) upd = { state: "expired", device: upd.device, reason: "Pas de confirmation sur le robot en 5 min : envoi oublié." };
+  const v = Object.assign({}, upd); delete v.expiresAt;
+  if (upd.state === "waiting") v.expiresInMs = Math.max(0, upd.expiresAt - Date.now());
+  return v;
+}
+function receiveUpdate(req, res, ip) {
+  // comme le robot : connexion fermée après chaque envoi (un refus arrive avant la fin du corps, jamais réutilisable)
+  res.setHeader("Connection", "close");
+  const refuse = (status, error) => { req.resume(); send(res, status, { error }); jlog("A", "maj", "mise à jour refusée : " + error); };
+  if (!authed(req)) { jalert("401:" + ip, "A", "sécurité", "mise à jour refusée : appareil non appairé (" + ip + ")"); req.resume(); return send(res, 401, { error: "Appaire d'abord cet appareil avec le code affiché sur le robot." }); }
+  if (String(req.headers["content-type"] || "").split(";")[0].trim().toLowerCase() !== UPD_TYPE) return refuse(415, "Envoie le fichier .apk tel quel (type " + UPD_TYPE + ").");
+  const lenH = req.headers["content-length"];
+  if (lenH === undefined) return refuse(411, "Taille du fichier inconnue : envoi refusé.");
+  if (!/^\d{1,11}$/.test(lenH) || Number(lenH) === 0) return refuse(400, "Taille du fichier invalide.");
+  const len = Number(lenH);
+  if (len > UPD_MAX) return refuse(413, "Fichier trop gros (64 Mo au maximum).");
+  updView();
+  if (["receiving", "waiting", "installing"].includes(upd.state)) return refuse(409, "Une mise à jour est déjà en cours d'envoi ou attend sur l'écran du robot.");
+  const device = updDevice(req.headers["user-agent"]);
+  const mine = upd = { state: "receiving", device };
+  const hash = crypto.createHash("sha256");
+  let got = 0, magic = "", finished = false;
+  const timer = setTimeout(() => req.destroy(), 30000 + len * 1000 / (256 * 1024));   // délai total proportionnel à la taille
+  req.on("data", (c) => { got += c.length; if (magic.length < 2) magic += c.toString("latin1", 0, 2 - magic.length); hash.update(c); if (got > len) req.destroy(); });
+  req.on("end", () => {
+    finished = true; clearTimeout(timer);
+    if (upd !== mine) return;
+    if (got !== len) { upd = { state: "idle" }; return send(res, 400, { error: "Envoi incomplet : réessaie." }); }
+    const sha256 = hash.digest("hex");
+    if (magic !== "PK") {
+      upd = { state: "refused", device, reason: "Ce fichier n'est pas un APK lisible." };
+      jlog("A", "maj", "mise à jour refusée : " + upd.reason);
+      return send(res, 422, Object.assign(updView(), { error: upd.reason }));
+    }
+    // sur le robot : paquet app.toque, même certificat, versionCode plus grand (PackageManager) ; ici, version suivante
+    upd = { state: "waiting", id: crypto.randomBytes(8).toString("hex"), version: simVersion + "+1", versionCode: simCode + 1, installed: simVersion, installedCode: simCode,
+      size: len, sha256, device, expiresAt: Date.now() + UPD_EXPIRY };
+    jlog("I", "maj", "mise à jour reçue de " + device + " : version " + upd.version + ", " + Math.round(len / 1024) + " Ko, SHA-256 " + sha256.slice(0, 16) + "… ; en attente de confirmation");
+    console.log("[robot] mise à jour reçue (" + Math.round(len / 1024) + " Ko) : écran du robot simulé par POST /api/sim {\"action\":\"update\",\"answer\":\"install\"|\"refuse\"}");
+    send(res, 202, updView());
+  });
+  req.on("close", () => { clearTimeout(timer); if (!finished && upd === mine) upd = { state: "idle" }; });
+}
+
 async function handle(req, res) {
   for (const k in SEC_HEADERS) res.setHeader(k, SEC_HEADERS[k]);
   // anti « DNS rebinding » : seul un accès par adresse IP, localhost ou nom .local est accepté
@@ -495,8 +549,10 @@ async function handle(req, res) {
   if (limited("all:" + ip, 900, 60000)) return send(res, 429, { error: "Trop de requêtes : réessaie dans une minute." });
   if (req.method === "POST" && p !== "/api/sim" && limited("post:" + ip, 90, 60000)) return send(res, 429, { error: "Trop de commandes : réessaie dans une minute." });
 
+  // corps (APK, jusqu'à 64 Mo) lu en flux par sa propre route, jamais par readBody (100 Ko)
+  if (req.method === "POST" && p === "/api/update") return receiveUpdate(req, res, ip);
   if (req.method === "GET" && p === "/api/info")
-    return send(res, 200, { name: "Toque", robot: "Monsieur Cuisine Connect (simulé)", version: "dev", recipes: RECIPES.length, simulator: true, speedup });
+    return send(res, 200, { name: "Toque", robot: "Monsieur Cuisine Connect (simulé)", version: simVersion, recipes: RECIPES.length, simulator: true, speedup });
   if (req.method === "GET" && p === "/api/recipes") {
     // ~2000 résumés : sérialisés et compressés une fois (sinon ~95 ms de boucle bloquée à chaque appel, sans jeton)
     if (!recipesCache) { const json = JSON.stringify({ recipes: RECIPES.map((r) => auto.summary(r, favorites.has(r.id))) }); recipesCache = { json, gz: zlib.gzipSync(json, { level: 9 }) }; }
@@ -573,6 +629,14 @@ async function handle(req, res) {
       const want = v && v.add ? Math.max(0, v.add.grams - (machine.weightG - v.add.startWeight)) : 200;
       machine.weightG += body.action === "pour" ? Number(body.grams) || 100 : want;
     } else if (body.action === "speed") speedup = Math.max(1, Math.min(120, Number(body.x) || 1));
+    else if (body.action === "update") {   // l'écran du robot : « Installer » ou « Refuser » (jamais sur le vrai robot)
+      updView();
+      if (upd.state !== "waiting") return send(res, 409, { error: "Aucune mise à jour n'attend." });
+      if (body.answer === "refuse") { upd = { state: "refused", device: upd.device, reason: "Refusé sur l'écran du robot." }; return send(res, 200, { ok: true }); }
+      const mine = upd; upd = Object.assign({}, upd, { state: "installing" });
+      jlog("I", "maj", "mise à jour " + mine.version + " acceptée sur l'écran du robot (simulée)");
+      setTimeout(() => { simVersion = mine.version; simCode = mine.versionCode; upd = { state: "idle" }; }, 2000);   // « redémarrage » de Bae
+    }
     return send(res, 200, { ok: true });
   }
 
@@ -766,6 +830,8 @@ async function handle(req, res) {
   if (req.method === "GET" && p === "/api/history") return send(res, 200, { history: user.history.slice().reverse() });
   // rappels « Prêt pour » : 20 au plus, dans les 24 h qui viennent
   if (req.method === "GET" && p === "/api/reminders") return send(res, 200, { reminders: user.reminders });
+  // mise à jour envoyée depuis le PC : état de l'envoi (voir receiveUpdate)
+  if (req.method === "GET" && p === "/api/update") return send(res, 200, updView());
   if (req.method === "POST" && p === "/api/reminders") {
     if (body.reminders !== undefined && (!Array.isArray(body.reminders) || body.reminders.some((x) => !x || typeof x !== "object" || Array.isArray(x)))) return send(res, 400, { error: "Rappels invalides." });
     const list = Array.isArray(body.reminders) ? body.reminders : [body];

@@ -79,6 +79,8 @@ class ToqueApp : Application() {
         log.write("interface", "démarrage")
         try { Tls.install(this) } catch (e: Throwable) { log.write("réseau", "certificats : $e") }
         TimeSync.start(this, prefs, log)
+        // envoi d'APK d'avant un redémarrage : jamais repris, effacé sans condition (même si le serveur web est coupé)
+        try { app.toque.update.RobotUpdateHost(this).clear() } catch (e: Throwable) { log.write("maj", "dossier d'envoi : $e") }
         // serveur de l'appli téléphone (Réglages › Appli téléphone) : une erreur ne doit jamais empêcher l'interface de démarrer
         try { WebControl.apply(this) } catch (e: Throwable) { log.error("web", "démarrage impossible : $e") }
         app.toque.recipes.VendorGuard.start(this)
@@ -97,6 +99,8 @@ class ToqueApp : Application() {
                     val r = app.toque.core.machine.RootShell.run("[ -d /data/adb ] && { cmp -s ${tmp.path} $dst || { mkdir -p /data/adb/service.d && cp ${tmp.path} $dst && chmod 755 $dst && echo maj; }; }")
                     if (r.out.contains("maj")) log.write("root", "$name mis à jour")
                 }
+                // Bae accueil sans filet entier (Magisk réinstallé, coupure pendant l'écriture) : réparé
+                if (prefs.mode == Prefs.Mode.HARDWARE) app.toque.ui.HomeScreenSetting.repairGuard(this, prefs)?.let { log.write("accueil", it) }
             } catch (e: Throwable) {
                 log.write("root", "scripts de démarrage : $e")
             }

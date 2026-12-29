@@ -1,34 +1,102 @@
-﻿# Installs Toque on the Monsieur Cuisine Connect (rooted, ADB enabled).
-# Usage: powershell -ExecutionPolicy Bypass -File tools\install-robot.ps1 [-Apk path.apk] [-Ip 192.168.1.x]
+﻿# Installs Bae (package app.toque) on a rooted Monsieur Cuisine, Connect or Smart, reachable by adb.
+# Usage: powershell -ExecutionPolicy Bypass -File tools\install-robot.ps1 [-Apk path.apk] [-Ip 192.168.1.x] [-Serial adb-serial]
+# Default APK: the release build (the one AGENTS.md and the in-app update talk about), not the debug one.
+# Exit code 0 when everything went through, 1 otherwise (each failure is printed).
 param(
-    [string]$Apk = "app\build\outputs\apk\debug\app-debug.apk",
-    [string]$Ip = ""
+    [string]$Apk = "app\build\outputs\apk\release\app-release.apk",
+    [string]$Ip = "",
+    [string]$Serial = "",
+    # adb to use (toque-setup.ps1 gives its own: a second adb version would restart the server and add noise)
+    [string]$Adb = ""
 )
 $ErrorActionPreference = "Stop"
-$adb = Join-Path $env:LOCALAPPDATA "Android\Sdk\platform-tools\adb.exe"
-if (-not (Test-Path $adb)) { $adb = "adb" }
-if (-not (Test-Path $Apk)) { Write-Host "APK not found: $Apk (Build > Build APK in Android Studio, or download it from GitHub Releases)"; exit 1 }
-if ($Ip -ne "") { & $adb connect "${Ip}:5555" | Out-Host }
-& $adb devices | Out-Host
+$adb = $Adb
+if ($adb -eq "" -or -not (Test-Path $adb)) {
+    $adb = Join-Path $env:LOCALAPPDATA "Android\Sdk\platform-tools\adb.exe"
+    if (-not (Test-Path $adb)) { $adb = "adb" }
+}
+if (-not (Test-Path $Apk)) { Write-Host "APK not found: $Apk (build it: gradlew :app:assembleRelease, or pass -Apk <file>)"; exit 1 }
+if ($Ip -ne "") {
+    & $adb connect "${Ip}:5555" | Out-Host
+    if ($Serial -eq "") { $Serial = "${Ip}:5555" }
+}
+# Always one target: with the robot seen over USB and Wi-Fi, or a phone plugged in, adb would refuse.
+# Without -Ip/-Serial, the only adb device ready; several: refuse rather than pick one.
+if ($Serial -eq "") {
+    $ready = @((& { $ErrorActionPreference = "Continue"; & $adb devices 2>$null }) | Where-Object { $_ -match "^(\S+)\tdevice\s*$" } | ForEach-Object { ($_ -split "\t")[0] })
+    if ($ready.Count -gt 1) { Write-Host ("FAILED: several adb devices are connected (" + ($ready -join ", ") + "): name the robot with -Ip <IP> or -Serial <serial>."); exit 1 }
+    if ($ready.Count -eq 1) { $Serial = $ready[0] }
+}
+$target = @()
+if ($Serial -ne "") { $target = @("-s", $Serial) }
 
-$root = (& $adb shell "su -c 'id -u'" 2>$null | Out-String).Trim()
-if ($root -ne "0") { Write-Host "No root access: install Magisk first (see docs\INSTALLATION.md)."; exit 1 }
+# Runs adb on the target; returns its output (stdout + stderr) and keeps the exit code in $LASTEXITCODE.
+function Invoke-Adb {
+    $ErrorActionPreference = "Continue"   # adb writes progress on stderr: not an error
+    $out = & $adb @target @args 2>&1 | ForEach-Object { "$_" } | Out-String
+    return $out.Trim()
+}
+function Stop-Install([string]$why) { Write-Host "FAILED: $why"; exit 1 }
+
+$root = Invoke-Adb shell "su -c 'id -u'"
+if ($root -notmatch "(?m)^0$") { Stop-Install "no root access ($root): install Magisk first (see docs\INSTALLATION.md), or pass -Serial / -Ip if several devices are connected." }
 
 Write-Host "Installing Bae..."
-& $adb install -r $Apk | Out-Host
-& $adb push tools\robot\restore.sh /data/local/tmp/toque-restore.sh | Out-Null
-& $adb push tools\robot\setup-root.sh /data/local/tmp/toque-setup-root.sh | Out-Null
-& $adb shell "su -c 'sh /data/local/tmp/toque-setup-root.sh'" | Out-Host
+$out = Invoke-Adb install -r $Apk
+Write-Host $out
+if ($LASTEXITCODE -ne 0 -or $out -notmatch "Success") { Stop-Install "adb install did not succeed." }
+foreach ($f in @(@("tools\robot\restore.sh", "/data/local/tmp/toque-restore.sh"), @("tools\robot\setup-root.sh", "/data/local/tmp/toque-setup-root.sh"), @("tools\robot\bae-root.sh", "/data/local/tmp/bae-root.sh"), @("tools\robot\set-home.sh", "/data/local/tmp/bae-set-home.sh"), @("tools\robot\adbd-veilleur.sh", "/data/local/tmp/adbd-veilleur.sh"))) {
+    $out = Invoke-Adb push $f[0] $f[1]
+    if ($LASTEXITCODE -ne 0) { Stop-Install ("cannot copy " + $f[0] + " to the robot: " + $out) }
+}
+$out = Invoke-Adb shell "su -c 'sh /data/local/tmp/toque-setup-root.sh; echo exit=`$?'"
+Write-Host $out
+if ($out -notmatch "exit=0") { Stop-Install "setup-root.sh failed on the robot (busybox for Toque)." }
 # Magisk forgets app permissions at every boot on this Android 6: bae-root.sh gives root back to app.toque only.
-& $adb push tools\robot\bae-root.sh /data/local/tmp/bae-root.sh | Out-Null
-& $adb shell "su -c 'mkdir -p /data/adb/service.d && cp /data/local/tmp/bae-root.sh /data/adb/service.d/bae-root.sh && chmod 755 /data/adb/service.d/bae-root.sh'" | Out-Host
+$out = Invoke-Adb shell "su -c 'mkdir -p /data/adb/service.d && cp /data/local/tmp/bae-root.sh /data/adb/service.d/bae-root.sh && chmod 755 /data/adb/service.d/bae-root.sh && echo installed'"
+if ($out -notmatch "installed") { Stop-Install ("cannot install bae-root.sh: " + $out) }
+# Home screen. Installing Bae adds a second app declaring category.HOME, so the robot would stop at
+# boot on the "which home app?" chooser. This script does NOT make Bae the home app: a home app that
+# has never once started is how a robot with no Home, Back or Recents button becomes unusable. It
+# only makes sure the robot still boots the way it did before, on the stock app; Bae is offered as
+# the home app from inside Bae, in Settings > Advanced > Startup, once it has actually run.
+. (Join-Path $PSScriptRoot "robot-model.ps1")   # functions only: never overwrites $adb, $target, $Apk…
+$props = (Invoke-Adb shell "getprop ro.product.model; getprop ro.board.platform; getprop ro.hardware") -split "`r?`n" |
+    ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" }
+$stock = if ($props.Count -ge 3) { Get-StockPackage $props[0] $props[1] $props[2] } else { $null }
+# The Connect runs Android 6, which has no `cmd package set-home-activity`: the Startup section of
+# Bae cannot work there and must not be advertised to a Connect owner. Read once, used twice.
+$canSetHome = ($stock -ne "de.silpion.mc2")
+$homeApp = Invoke-Adb shell "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME"
+if ($homeApp -match "ResolverActivity") {
+    if ($stock) {
+        $arg = ($stock + " " + (Get-StockHomeActivity $stock)).Trim()
+        Write-Host (Invoke-Adb shell "su -c 'sh /data/local/tmp/bae-set-home.sh $arg'")
+    } else {
+        Write-Host "WARNING: this robot is neither recognised as a Connect nor as a Smart, and no home app is chosen: at the next restart it will ask 'which home app?'. Choose the stock app there, then set the startup from inside Bae."
+    }
+}
+[void](Invoke-Adb shell am start -n app.toque/.ui.MainActivity)
 # Android 6's adbd serves a single Wi-Fi client: adbd-veilleur.sh restarts it when a vanished client blocks it.
-& $adb push tools\robot\adbd-veilleur.sh /data/local/tmp/adbd-veilleur.sh | Out-Null
-& $adb shell "su -c 'cp /data/local/tmp/adbd-veilleur.sh /data/adb/service.d/adbd-veilleur.sh && chmod 755 /data/adb/service.d/adbd-veilleur.sh'" | Out-Host
-& $adb shell am start -n app.toque/.ui.MainActivity | Out-Null
+$out = Invoke-Adb shell "su -c 'cp /data/local/tmp/adbd-veilleur.sh /data/adb/service.d/adbd-veilleur.sh && chmod 755 /data/adb/service.d/adbd-veilleur.sh && echo installed'"
+if ($out -notmatch "installed") { Stop-Install ("cannot install adbd-veilleur.sh: " + $out) }
 Write-Host ""
 Write-Host "Bae is running. On the robot:"
 Write-Host "  1. Settings > Machine > Real machine > Apply (first test: EMPTY bowl)."
-Write-Host "  2. Bae now opens by itself when the robot starts (the robot has no Home button)."
+if ($canSetHome) {
+    Write-Host "  2. Settings > Advanced > Startup: 'Open Bae when the robot starts' (do this once Bae works)."
+} else {
+    # True on a Connect: SyncService brings Bae to the front at boot (Prefs.bootLaunch), and the
+    # Startup section cannot read or write the home app on Android 6.
+    Write-Host "  2. Toque now opens by itself when the robot starts (the Startup section does not apply to this robot)."
+}
+if ($stock -eq "com.tecpal.device.mc30") {
+    Write-Host "  (Smart) Robot > Entretien > 'Peser le bol vide': TWO weighings, EMPTY bowl in place, first with"
+    Write-Host "          the lid OFF, then with the lid on and locked, cap included (Bae chains the second one:"
+    Write-Host "          do not stop at the first). Required: the scale weighs the bowl and its lid too. Until"
+    Write-Host "          both are done the scale shows '-' and the phone app refuses to heat."
+}
 Write-Host "  3. Settings > Lidl recipes > Sync."
+Write-Host "Android settings stay two taps away: Settings > Android."
 Write-Host "To undo everything: tools\restore-robot.ps1"
+exit 0

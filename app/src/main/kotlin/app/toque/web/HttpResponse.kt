@@ -43,11 +43,11 @@ class Response(
 
 object HttpWriter {
     private val REASONS = mapOf(
-        200 to "OK", 302 to "Found", 304 to "Not Modified", 400 to "Bad Request", 401 to "Unauthorized", 403 to "Forbidden",
+        200 to "OK", 202 to "Accepted", 302 to "Found", 304 to "Not Modified", 400 to "Bad Request", 401 to "Unauthorized", 403 to "Forbidden",
         404 to "Not Found", 405 to "Method Not Allowed", 408 to "Request Timeout", 411 to "Length Required",
-        413 to "Payload Too Large", 415 to "Unsupported Media Type", 421 to "Misdirected Request",
+        413 to "Payload Too Large", 415 to "Unsupported Media Type", 421 to "Misdirected Request", 422 to "Unprocessable Entity",
         429 to "Too Many Requests", 431 to "Request Header Fields Too Large", 500 to "Internal Server Error",
-        501 to "Not Implemented", 503 to "Service Unavailable", 505 to "HTTP Version Not Supported",
+        501 to "Not Implemented", 503 to "Service Unavailable", 505 to "HTTP Version Not Supported", 507 to "Insufficient Storage",
     )
 
     fun reason(status: Int) = REASONS[status] ?: "Status"

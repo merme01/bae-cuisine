@@ -23,6 +23,15 @@ import app.toque.core.machine.Verdict
 
 /** Côté interface : liaison avec [MachineService]. Tous les rappels arrivent sur le fil principal. */
 class MachineClient(private val context: Context) {
+    companion object {
+        /**
+         * Code du refus « la base ne répond pas » (pas de réponse du service en 5 s) : la commande peut encore être
+         * exécutée plus tard. Après un suspendPort refusé ainsi, l'appelant envoie resumePort pour ne pas laisser le
+         * moteur sans liaison.
+         */
+        const val TIMEOUT = "timeout"
+    }
+
     var snapshot = Snapshot()
         private set
     val connected: Boolean get() = service != null
@@ -96,7 +105,7 @@ class MachineClient(private val context: Context) {
         if (cb != null) {
             pending[id] = cb
             main.postDelayed({
-                pending.remove(id)?.invoke(Verdict.refuse("timeout", tr("La base ne répond pas")))
+                pending.remove(id)?.invoke(Verdict.refuse(TIMEOUT, tr("La base ne répond pas")))
             }, 5_000)
         }
         val m = Message.obtain(null, what, id, 0)
