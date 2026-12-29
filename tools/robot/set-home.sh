@@ -20,6 +20,11 @@
 BAE=app.toque
 ALIVE=/data/data/$BAE/files/bae-alive
 GUARD=/data/adb/service.d/bae-home.sh
+# The net is written NEXT to its place, then renamed: written in place (`cat > $GUARD`), a power cut
+# right after the switch could leave Bae as the home app above an empty file, a write failing on a full
+# /data lost the previous net, and a net rewritten while it runs reads the new text at its old offset.
+# Outside service.d, so that Magisk never runs a half-written copy.
+GUARD_NEW=/data/adb/bae-home.sh.new
 # Line that only a COMPLETE, current net contains (Bae reads it back the same way).
 GUARD_MARK=mResumedActivity
 
@@ -62,7 +67,8 @@ if [ "$P" = "$BAE" ]; then
   # for Bae to say it displayed its screen, and hands the home back to the stock app if it does not.
   mkdir -p /data/adb/service.d
   rm -f "$ALIVE"
-  cat > "$GUARD" <<EOF
+  rm -f "$GUARD_NEW"
+  cat > "$GUARD_NEW" <<EOF
 #!/system/bin/sh
 # Written by tools/robot/set-home.sh. Delete this file to drop the net (and set the home back first).
 FALLBACK='$F'
@@ -103,14 +109,24 @@ echo "\$(date): Bae neither wrote its token nor is on screen after 2 min; home g
 cmd package set-home-activity "\$FALLBACK"
 am start -a android.intent.action.MAIN -c android.intent.category.HOME
 EOF
-  chmod 755 "$GUARD"
-  # Not just "the file is there": a truncated or empty bae-home.sh (/data full, cat > interrupted)
-  # would report as a net and rescue nothing. Nothing has been changed yet at this point, so a bad
-  # net simply stops the script.
-  if [ ! -x "$GUARD" ] || ! grep -q "$GUARD_MARK" "$GUARD"; then
-    echo "set-home.sh: the anti-lockout script $GUARD could not be written (or is incomplete). Nothing was changed: Bae was NOT made the home app."
+  chmod 755 "$GUARD_NEW"
+  # Not just "the file is there": a truncated or empty copy (/data full, cat > interrupted) would
+  # report as a net and rescue nothing. Nothing has been changed yet at this point (the net in place,
+  # if any, is untouched), so a bad copy simply stops the script.
+  if [ ! -x "$GUARD_NEW" ] || ! grep -q "$GUARD_MARK" "$GUARD_NEW"; then
+    rm -f "$GUARD_NEW"
+    echo "set-home.sh: the anti-lockout script could not be written (or is incomplete). Nothing was changed: Bae was NOT made the home app."
     exit 2
   fi
+  # On disk before the rename, the rename (atomic, new inode: a running net keeps reading its own
+  # copy) on disk before the home is written.
+  sync
+  if ! mv -f "$GUARD_NEW" "$GUARD"; then
+    rm -f "$GUARD_NEW"
+    echo "set-home.sh: the anti-lockout script could not be put in place ($GUARD). Nothing was changed: Bae was NOT made the home app."
+    exit 2
+  fi
+  sync
 fi
 
 cmd package set-home-activity "$T" >/dev/null 2>&1
@@ -121,6 +137,15 @@ R=$(cmd package resolve-activity --brief -a android.intent.action.MAIN -c androi
 case "$R" in
   "$P"|"$P"/*) ;;
   *)
+    # A switch to Bae that reads the STOCK app back leaves the net it had just written as an orphan:
+    # at every boot it would turn ADB over Wi-Fi on and hand the home to the app that already has it.
+    # It protects nothing there, so it goes. Never on an empty answer or on the chooser: from there
+    # the person can still pick Bae, and the net must then be in place.
+    if [ "$P" = "$BAE" ]; then
+      case "$R" in
+        "$F_PKG"|"$F_PKG"/*) rm -f "$GUARD" "$ALIVE" ;;
+      esac
+    fi
     echo "set-home.sh: the home app is '$R', not '$P'. Nothing can be assumed; the robot was left as it was."
     exit 2
     ;;

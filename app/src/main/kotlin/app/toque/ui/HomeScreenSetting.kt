@@ -109,6 +109,17 @@ object HomeScreenSetting {
     }
 
     /**
+     * Bae est l'accueil mais aucun filet entier n'est en place (Magisk réinstallé, qui vide `service.d` ;
+     * coupure secteur pendant une écriture ; fichier supprimé) : réinstallé par le même chemin que le
+     * réglage, qui rend l'accueil à l'appli d'origine s'il ne peut pas poser le filet. Renvoie la ligne
+     * de journal, ou `null` s'il n'y avait rien à faire.
+     */
+    fun repairGuard(context: Context, prefs: Prefs): String? {
+        if (!HomeApp.needsGuardRepair(current(prefs), guardInstalled())) return null
+        return set(context, prefs, true)?.let { "filet d'accueil absent, réparation ratée : $it" } ?: "filet d'accueil absent : réinstallé"
+    }
+
+    /**
      * L'activité d'accueil de l'appli d'origine, quand elle est connue pour ce robot.
      *
      * Rien de connu ici : `set-home-activity` sait retrouver l'accueil d'un paquet seul, et on préfère le laisser

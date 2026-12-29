@@ -90,12 +90,27 @@ object HomeApp {
      */
     fun target(packageName: String, activity: String? = null): String? {
         val p = packageName.trim()
-        if (p.isEmpty() || p.any { it.isWhitespace() } || '/' in p) return null
+        if (!PACKAGE_RE.matches(p)) return null
         val a = activity?.trim().orEmpty()
         if (a.isEmpty()) return p
-        if (a.any { it.isWhitespace() } || '/' in a) return null
+        if (!ACTIVITY_RE.matches(a)) return null
         return "$p/$a"
     }
+
+    /**
+     * Noms Java stricts, validés **avant** toute commande root : la cible finit dans
+     * `sh set-home.sh … <cible>` et dans `FALLBACK='<cible>'` du filet. Rien qui puisse sortir d'un mot
+     * shell (`'`, `;`, `$`, `` ` ``, guillemets, barre oblique inverse, saut de ligne…) ne passe.
+     */
+    private val PACKAGE_RE = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")
+    private val ACTIVITY_RE = Regex("\\.?[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*")
+
+    /**
+     * Le filet doit-il être (ré)installé ? Jugé sur l'**état** : Bae est l'accueil et aucun filet entier
+     * n'est en place — vide, tronqué ou supprimé (réinstallation de Magisk qui vide `service.d`, coupure
+     * secteur). Un accueil illisible ne décide rien.
+     */
+    fun needsGuardRepair(home: Home, guardInstalled: Boolean): Boolean = home == Home.BAE && !guardInstalled
 
     /** Commande qui désigne [target] comme accueil. [target] vient de [target], jamais d'une saisie brute. */
     fun setCommand(target: String): String = "cmd package set-home-activity $target"

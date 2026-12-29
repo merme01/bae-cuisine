@@ -2,7 +2,9 @@ package app.toque.core
 
 import app.toque.core.machine.HomeApp
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -51,6 +53,27 @@ class HomeAppTest {
         assertNull(HomeApp.target("com.exemple/.Main"))          // un composant déjà formé n'est pas un paquet
         assertNull(HomeApp.target("com.exemple", "a b"))
         assertNull(HomeApp.target("com.exemple", ".Main/x"))
+    }
+
+    /** La cible finit dans une commande root : seuls des noms Java stricts passent. */
+    @Test fun `une cible qui pourrait sortir de la commande est refusee`() {
+        for (bad in listOf("com.ex;reboot", "com.ex'x", "com.ex\$(id)", "com.ex`id`", "com.ex&&id", "com.ex|id",
+            "com.ex>x", "com.ex\"", "com.ex\\x", "1com.ex", "com..ex", ".com.ex", "com.ex.", "com", "com.ex\nid")) {
+            assertNull(bad, HomeApp.target(bad))
+        }
+        for (bad in listOf("Main;reboot", "Main'x", "Main\$(id)", "Main`id`", "Main&&id", "Main|id", "Main\nid", "1Main", "Main.", "Main..X"))
+            assertNull(bad, HomeApp.target("com.ex", bad))
+        assertNull(HomeApp.target("com.ex", "Main\$Inner"))
+        assertEquals("com.ex_1.app/.ui.Main_2", HomeApp.target("com.ex_1.app", ".ui.Main_2"))
+        assertEquals("com.ex/Main", HomeApp.target("com.ex", "Main"))
+    }
+
+    /** Bae accueil sans filet entier (vide, tronqué, supprimé) se répare, quelle qu'en soit la cause. */
+    @Test fun `un filet absent sous une Bae accueil se repare`() {
+        assertTrue(HomeApp.needsGuardRepair(HomeApp.Home.BAE, guardInstalled = false))
+        assertFalse(HomeApp.needsGuardRepair(HomeApp.Home.BAE, guardInstalled = true))
+        for (h in listOf(HomeApp.Home.STOCK, HomeApp.Home.CHOOSER, HomeApp.Home.OTHER, HomeApp.Home.UNKNOWN))
+            assertFalse(h.name, HomeApp.needsGuardRepair(h, guardInstalled = false))
     }
 
     @Test fun `une cible sans activite reste le paquet seul`() {
