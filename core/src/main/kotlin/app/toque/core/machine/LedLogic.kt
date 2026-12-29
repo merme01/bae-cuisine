@@ -55,11 +55,16 @@ object LedLogic {
     /**
      * Écran en veille : l'anneau s'éteint avec lui quand rien ne se passe (repos, éclat du bouton,
      * « c'est prêt », liaison en attente). Tout ce qui demande la main ou signale un danger reste
-     * visible, et le rouge « ne touche pas le fond » d'un bol chaud au repos aussi.
+     * visible, et le rouge « ne touche pas le fond » d'un bol dont la chaleur est **mesurée** aussi.
+     *
+     * [measuredHot] et non `Snapshot.hot` : sur le Smart, la présomption de contenu chaud reste armée
+     * tant que personne n'a déclaré le bol froid (sa sonde ne mesure rien au repos). Elle gardait
+     * l'anneau allumé, écran éteint, presque tout le temps : constaté sur le Smart de référence le
+     * 29/12 (bouton Veille, anneau resté allumé). L'écran rallumé, le rouge de la présomption revient.
      */
-    fun asleep(m: LedMode, screenOn: Boolean, hot: Boolean): LedMode = when {
+    fun asleep(m: LedMode, screenOn: Boolean, measuredHot: Boolean): LedMode = when {
         screenOn -> m
-        m == LedMode.IDLE && hot -> m
+        m == LedMode.IDLE && measuredHot -> m
         m == LedMode.IDLE || m == LedMode.TOUCH || m == LedMode.DONE || m == LedMode.ATTENTION -> LedMode.OFF
         else -> m
     }

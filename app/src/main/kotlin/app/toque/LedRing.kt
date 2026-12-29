@@ -6,6 +6,7 @@ import android.os.SystemClock
 import app.toque.core.machine.JobState
 import app.toque.core.machine.LedLogic
 import app.toque.core.machine.LedMode
+import app.toque.core.machine.Limits
 import app.toque.core.machine.Rgb
 import app.toque.core.machine.Snapshot
 import app.toque.web.WebControl
@@ -100,7 +101,8 @@ class LedRing(private val app: ToqueApp) {
         else {
             fun since(at: Long) = if (at > 0) now - at else -1
             ratio = if (phase == "add") try { weighed() } catch (_: Throwable) { null } else null
-            LedLogic.asleep(LedLogic.mode(snapshot, phase, since(doneAt), since(touchAt), since(refusedAt), since(phoneAt), ratio != null), screenOn(), snapshot.hot)
+            LedLogic.asleep(LedLogic.mode(snapshot, phase, since(doneAt), since(touchAt), since(refusedAt), since(phoneAt), ratio != null), screenOn(),
+                snapshot.hasSample && snapshot.actualTempC >= Limits.HOT_C)
         }
         show(LedLogic.color(mode, snapshot.actualTempC, now, ratio ?: 0.0))
         return if (mode == LedMode.TOUCH) 120L else if (LedLogic.still(mode)) 700L else 100L
