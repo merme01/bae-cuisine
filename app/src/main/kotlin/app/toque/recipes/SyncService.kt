@@ -19,6 +19,7 @@ import app.toque.Logbook
 import app.toque.Prefs
 import app.toque.TimeSync
 import app.toque.ToqueApp
+import app.toque.core.cook.CookEngine
 import app.toque.core.Startup
 import app.toque.core.recipes.SyncClock
 import app.toque.machine.MachineService
@@ -85,7 +86,7 @@ class SyncService : IntentService("toque-synchro") {
         private fun cooking(app: ToqueApp): Boolean {
             val busy = try { app.machine.snapshot.busy } catch (_: Throwable) { false }
             val phase = try { WebControl.phase() } catch (_: Throwable) { "" }
-            return busy || (phase.isNotEmpty() && phase != "done")
+            return busy || CookEngine.occupies(phase)
         }
 
         /** Un seul nouvel essai, 30 min plus tard (l'alarme quotidienne reste en place). */

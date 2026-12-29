@@ -465,4 +465,13 @@ class CookEngineTest {
         val nextStop = cookView["nextStop"] as Map<*, *>
         assertEquals("Ajouter 100 ml de lait.", nextStop["origText"])
     }
+
+    /** Relecture du 29/12 : une recette arrêtée restée à l'écran ne retient plus la synchro de nuit. */
+    @Test fun aStoppedRecipeDoesNotHoldTheNightSync() {
+        assertFalse(CookEngine.occupies(""))
+        assertFalse(CookEngine.occupies(CookEngine.DONE))
+        assertFalse(CookEngine.occupies(CookEngine.STOPPED))
+        for (p in listOf(CookEngine.COOKING, CookEngine.ADD, CookEngine.HAND, CookEngine.COUNTDOWN, CookEngine.PAUSED, CookEngine.TIMER))
+            assertTrue(p, CookEngine.occupies(p))
+    }
 }

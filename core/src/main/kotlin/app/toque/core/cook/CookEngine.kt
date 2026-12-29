@@ -572,6 +572,13 @@ class CookEngine(
         const val DONE = "done"
         const val STOPPED = "stopped"
         const val TIMER = "timer"
+
+        /**
+         * Une recette dans cette phase occupe-t-elle encore le robot (synchro de nuit reportée) ? Terminée
+         * ou **arrêtée** et restée à l'écran jusqu'à « Terminer » : non (relecture du 29/12) — sinon une
+         * recette arrêtée et laissée ouverte reportait la synchro de 30 min en 30 min, chaque nuit.
+         */
+        fun occupies(phase: String): Boolean = phase.isNotEmpty() && phase != DONE && phase != STOPPED
         const val COUNTDOWN_MS = 5_000L
         const val TURBO_PULSE_MS = 1_000L
         private const val NEVER = Long.MIN_VALUE / 4
