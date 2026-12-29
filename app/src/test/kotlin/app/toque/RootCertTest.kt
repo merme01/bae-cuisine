@@ -1,6 +1,7 @@
 package app.toque
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -21,6 +22,19 @@ class RootCertTest {
     @Test fun `un certificat qui n'est pas de l'hexadecimal n'entre jamais dans une commande root`() {
         assertEquals(RootCert.Action.CLEAR, RootCert.decide("", ""))
         assertEquals(RootCert.Action.CLEAR, RootCert.decide("abc; rm -rf /", "abc; rm -rf /"))
+    }
+
+    /**
+     * Relecture du 29/12 : la preuve se fait dans l'environnement du démarrage — Magisk lance `service.d`
+     * sous son busybox ash en mode autonome (grep, sed, head de busybox), pas sous le `sh` de `su`. Sans ce
+     * busybox, rien n'est lu (sortie vide : contrôle désactivé), jamais un autre lecteur.
+     */
+    @Test fun `le certificat est lu comme au demarrage, sous le busybox de Magisk`() {
+        val c = RootCert.READ_COMMAND
+        assertTrue(c, c.contains("ASH_STANDALONE=1 /data/adb/magisk/busybox sh /data/adb/service.d/bae-root.sh cert"))
+        assertTrue(c, c.contains("[ -x /data/adb/magisk/busybox ] || exit 0"))
+        assertTrue(c, c.startsWith("[ -f /data/adb/service.d/bae-root.sh ] || exit 1;"))
+        assertFalse(c, Regex("(^|[;&|] *)sh ").containsMatchIn(c))
     }
 
     @Test fun `le script refuse seulement quand les deux certificats sont connus et differents`() {

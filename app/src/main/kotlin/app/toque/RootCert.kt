@@ -12,14 +12,24 @@ import app.toque.core.machine.RootShell
  * Le script compare donc le certificat du paquet installé, lu dans `/data/system/packages.xml`, à
  * celui que Bae a enregistré dans `/data/adb/bae-cert` (dossier de root seul).
  *
- * Bae n'enregistre son certificat **que si le script le lit à l'identique sur ce robot**
- * (`sh bae-root.sh cert`) : un lecteur qui se tromperait sur une version d'Android (format du
+ * Bae n'enregistre son certificat **que si le script le lit à l'identique sur ce robot**, sous le
+ * même shell qu'au démarrage ([READ_COMMAND]) : un lecteur qui se tromperait sur une version d'Android (format du
  * fichier, `grep -o` absent…) ne peut pas priver la vraie Bae du root au démarrage suivant ; dans ce
  * cas l'enregistrement est effacé et le script retombe sur le comportement d'avant.
  */
 object RootCert {
     const val FILE = "/data/adb/bae-cert"
     private const val SCRIPT = "/data/adb/service.d/bae-root.sh"
+    private const val BUSYBOX = "/data/adb/magisk/busybox"
+
+    /**
+     * Lecture du certificat **dans l'environnement du démarrage** (relecture du 29/12) : Magisk lance
+     * `service.d` sous son busybox ash en mode autonome, avec les grep/sed/head de busybox — pas sous le
+     * `/system/bin/sh` et la toolbox de `su`. Sans ce busybox, la commande ne lit rien (sortie vide, code
+     * 0) : [decide] efface alors l'enregistrement, jamais de preuve tirée d'un autre lecteur. Sans le
+     * script, code 1 et rien à décider.
+     */
+    const val READ_COMMAND = "[ -f $SCRIPT ] || exit 1; [ -x $BUSYBOX ] || exit 0; ASH_STANDALONE=1 $BUSYBOX sh $SCRIPT cert"
 
     enum class Action { WRITE, CLEAR }
 
@@ -35,7 +45,7 @@ object RootCert {
             @Suppress("DEPRECATION")
             val sigs = context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES).signatures
             val own = if (sigs != null && sigs.size == 1) sigs[0].toCharsString() else ""
-            val parsed = RootShell.run("[ -f $SCRIPT ] && sh $SCRIPT cert", 15_000)
+            val parsed = RootShell.run(READ_COMMAND, 15_000)
             if (!parsed.ok && parsed.out.isBlank()) return // pas de root ou pas de script : rien à décider
             when (decide(own, parsed.out)) {
                 // own est fait de chiffres hexadécimaux seulement (decide l'a vérifié) : rien à citer dans la commande
