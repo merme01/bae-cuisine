@@ -69,6 +69,17 @@ object LedLogic {
         else -> m
     }
 
+    /**
+     * Ligne de shell qui pose [c] sur les trois LED de [dir] (`/sys/class/leds`).
+     *
+     * L'espace avant `>` est **indispensable** : `echo 0>fichier` se lit « redirige l'entrée 0 vers
+     * fichier » et n'écrit rien ; un chiffre seul collé à `>` est un numéro de descripteur. L'ancienne
+     * ligne, sans espace, n'écrivait jamais une composante de 0 à 9 : l'anneau ne s'éteignait jamais et
+     * gardait des teintes fausses (constaté sur le Smart le 29/12, et vrai aussi sur le Connect).
+     */
+    fun shellLine(c: Rgb, dir: String): String =
+        "echo ${c.r} > $dir/red/brightness; echo ${c.g} > $dir/green/brightness; echo ${c.b} > $dir/blue/brightness\n"
+
     /** Lumière fixe : rien à rafraîchir. */
     fun still(m: LedMode) = m == LedMode.IDLE || m == LedMode.TOUCH || m == LedMode.OFF
 

@@ -79,4 +79,11 @@ class LedLogicTest {
         assertEquals(LedMode.OFF, LedLogic.asleep(LedMode.IDLE, screenOn = false, measuredHot = false))
         assertEquals(LedMode.IDLE, LedLogic.asleep(LedMode.IDLE, screenOn = true, measuredHot = false))
     }
+
+    @Test fun everyChannelIsReallyWrittenEvenZero() {
+        // « echo 0>f » n'écrit rien (redirection du descripteur 0) : l'espace avant « > » est obligatoire
+        val line = LedLogic.shellLine(app.toque.core.machine.Rgb(0, 7, 255), "/sys/class/leds")
+        assertEquals("echo 0 > /sys/class/leds/red/brightness; echo 7 > /sys/class/leds/green/brightness; echo 255 > /sys/class/leds/blue/brightness\n", line)
+        assertTrue(!Regex("""\d>""").containsMatchIn(line))
+    }
 }

@@ -111,7 +111,7 @@ class LedRing(private val app: ToqueApp) {
     private fun show(c: Rgb) {
         if (c == shown) return
         val o = out ?: open() ?: return
-        o.write(("echo ${c.r}>$L/red/brightness;echo ${c.g}>$L/green/brightness;echo ${c.b}>$L/blue/brightness\n").toByteArray())
+        o.write(LedLogic.shellLine(c, L).toByteArray())
         o.flush()
         shown = c
         failures = 0
