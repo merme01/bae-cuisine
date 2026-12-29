@@ -19,6 +19,9 @@ import app.toque.Prefs
 import app.toque.core.i18n.I18n
 import app.toque.core.i18n.tr
 import app.toque.core.machine.Accessory
+import app.toque.core.machine.BoardModel
+import app.toque.core.machine.NO_EMPTY_BOWL_REF
+import app.toque.core.machine.UnknownBoardTransport
 import app.toque.core.machine.ControllerConfig
 import app.toque.core.machine.JobState
 import app.toque.core.machine.MachineEvent
@@ -93,6 +96,10 @@ class MachineService : Service() {
         prefs = Prefs(this) // relit le fichier écrit par l'interface
         val mode = prefs.mode
         sim = null
+        val model = HardwareProbe.model
+        // Le même codec pour la boucle et pour le pont série (sa trame STOP) ; en démo et avec le
+        // jumeau, c'est celui du Connect quel que soit le robot (cf. BoardModel.codecFor).
+        val codec = BoardModel.codecFor(mode == Prefs.Mode.HARDWARE, model)
         val factory: () -> Transport = when (mode) {
             Prefs.Mode.DEMO -> {
                 val board = SimBoard(MonotonicClock)
@@ -105,9 +112,14 @@ class MachineService : Service() {
                 ({ TcpTransport(host, port) })
             }
             Prefs.Mode.HARDWARE -> {
-                val dev = prefs.serialDevice
-                val vendor = prefs.vendorPackage
-                ({ RootSerialTransport(dev, 4800, vendor) })
+                log.write("machine", "robot : ${model?.name ?: "non reconnu"} (${HardwareProbe.signals})")
+                if (model == null) {
+                    val signals = HardwareProbe.signals
+                    ({ UnknownBoardTransport(signals) })
+                } else {
+                    val vendor = prefs.vendorPackage
+                    ({ RootSerialTransport(model, codec, vendor) })
+                }
             }
         }
         probeVerified = mode == Prefs.Mode.HARDWARE && prefs.probeSeen
@@ -117,7 +129,13 @@ class MachineService : Service() {
         }
         val l = MachineLoop(
             transportFactory = factory,
-            config = ControllerConfig(requireBowl = prefs.requireBowl, hotRamp = prefs.hotRamp, probeSeen = probeVerified),
+            config = ControllerConfig(
+                requireBowl = prefs.requireBowl, hotRamp = prefs.hotRamp, probeSeen = probeVerified,
+                // Référence de bol vide : propre au robot, donc ignorée hors liaison réelle.
+                emptyBowlG = if (mode == Prefs.Mode.HARDWARE) prefs.emptyBowlG else NO_EMPTY_BOWL_REF,
+                emptyBowlCoveredG =
+                    if (mode == Prefs.Mode.HARDWARE) prefs.emptyBowlCoveredG else NO_EMPTY_BOWL_REF,
+            ),
             onSnapshot = { s -> main.post { publish(s) } },
             onEvent = { e -> main.post { broadcastEvent(e) } },
             log = { line -> log.write("machine", line) },
@@ -165,9 +183,10 @@ class MachineService : Service() {
         m.data = Bundle().apply {
             putString("type", e.type.name)
             putString("message", e.message)
+            putBoolean("byStop", e.byStop)
         }
         send(m)
-        log.write("évènement", "${e.type} ${e.message}")
+        log.write("évènement", "${e.type} ${e.message}" + if (e.byStop) " (sur Stop)" else "")
     }
 
     private fun send(template: Message) {
@@ -202,9 +221,13 @@ class MachineService : Service() {
                 if (d.containsKey("reverse")) (if (d.getBoolean("reverse")) "sens inverse" else "sens normal") else null,
                 if (d.containsKey("totalMs")) "durée " + d.getLong("totalMs") / 1000 + " s" else null,
             ).joinToString(", ")
-            Ipc.TURBO_DOWN -> "Turbo appuyé (" + (d.getString("accessory") ?: "lame") + ")"
+            Ipc.TURBO_DOWN -> "Turbo appuyé (" + (d.getString("accessory") ?: "lame") +
+                (if (d.getBoolean("hot")) ", bol peut-être chaud accepté" else "") + ")"
             Ipc.TURBO_UP -> "Turbo relâché"
             Ipc.TARE -> "balance remise à zéro"
+            Ipc.CALIBRATE_SCALE -> "bol vide pesé (sans couvercle)"
+            Ipc.CALIBRATE_SCALE_COVERED -> "bol vide pesé (couvercle posé)"
+            Ipc.DECLARE_NOT_HOT -> "contenu déclaré non chaud"
             Ipc.ACK_FAULT -> "alerte acquittée"
             Ipc.RECONFIGURE -> "changement de mode de liaison"
             Ipc.SUSPEND_PORT -> "port série libéré (appli Lidl)"
@@ -262,10 +285,23 @@ class MachineService : Service() {
             }
             Ipc.TURBO_DOWN -> {
                 val acc = try { Accessory.valueOf(data.getString("accessory") ?: "") } catch (_: Exception) { Accessory.BLADE }
-                l.post { c -> reply(to, id, c.turboPress(acc)) }
+                l.post { c -> reply(to, id, c.turboPress(acc, data.getBoolean("hot"))) }
             }
             Ipc.TURBO_UP -> l.post { c -> c.turboRelease() }
             Ipc.TARE -> l.post { c -> c.tare() }
+            Ipc.CALIBRATE_SCALE -> l.post { c ->
+                val v = c.calibrateEmptyBowl()
+                if (v.ok) prefs.emptyBowlG = c.emptyBowlReferenceG ?: NO_EMPTY_BOWL_REF
+                // La seconde pesée redevient à faire : le contrôleur l'a oubliée, la préférence aussi.
+                if (v.ok) prefs.emptyBowlCoveredG = NO_EMPTY_BOWL_REF
+                reply(to, id, v)
+            }
+            Ipc.CALIBRATE_SCALE_COVERED -> l.post { c ->
+                val v = c.calibrateEmptyBowlCovered()
+                if (v.ok) prefs.emptyBowlCoveredG = c.emptyBowlCoveredReferenceG ?: NO_EMPTY_BOWL_REF
+                reply(to, id, v)
+            }
+            Ipc.DECLARE_NOT_HOT -> l.post { c -> reply(to, id, c.declareContentsNotHot()) }
             Ipc.ACK_FAULT -> l.post { c -> reply(to, id, c.acknowledgeFault()) }
             Ipc.RECONFIGURE -> Thread {
                 val busy = try { l.call { it.busy } } catch (_: Exception) { true }
@@ -278,8 +314,10 @@ class MachineService : Service() {
                 }
             }.start()
             Ipc.SUSPEND_PORT -> Thread {
-                val ok = try { l.suspendPort() } catch (_: Exception) { false }
-                reply(to, id, if (ok) Verdict.OK else Verdict.refuse("busy", tr("Arrêtez d'abord le programme en cours")))
+                val v = try { l.suspendPortVerdict() } catch (_: Exception) {
+                    Verdict.refuse("timeout", tr("La base moteur ne répond pas : réessaie dans un instant"))
+                }
+                reply(to, id, v)
             }.start()
             Ipc.RESUME_PORT -> {
                 l.resumePort()
@@ -340,12 +378,18 @@ class MachineService : Service() {
  * et signale les incohérences qui trahissent un bug (moteur ou chauffe sans programme, surchauffe,
  * capteurs muets, trames invalides…). Chaque alerte est notée au plus une fois par minute.
  */
+/** Variation de poids brut à partir de laquelle le relevé de la balance écrit une ligne, en grammes. */
+private const val SCALE_LOG_G = 20
+
 private class SnapshotWatcher(private val log: Logbook) {
     private var prev: Snapshot? = null
     private val lastAlert = HashMap<String, Long>()
     private val since = HashMap<String, Long>()
     private var framesMark = 0L
     private var framesAt = 0L
+    /** Dernier brut consigné au journal de la balance, et quand (cf. le relevé « balance »). */
+    private var lastLoggedRaw = Int.MIN_VALUE
+    private var lastScaleLogMs = 0L
 
     private fun alert(key: String, level: Logbook.Level, text: String) {
         val now = System.currentTimeMillis()
@@ -387,6 +431,33 @@ private class SnapshotWatcher(private val log: Logbook) {
             if (s.bowlDetected != p.bowlDetected) log.write("capteurs", if (s.bowlDetected) "bol en place" else "bol retiré")
             if (s.lidOpen != p.lidOpen || s.bowlDetected != p.bowlDetected || s.scaleState != p.scaleState) log.write("capteurs", "trame ${s.rxHex} · ${s.weightG} g ${s.scaleState} · ${s.actualTempC} °C")
             if (s.accessory != p.accessory) log.write("capteurs", "accessoire : ${s.accessory}")
+            // **Relevé de la balance, pour que ce qui s'affiche puisse être expliqué après coup.**
+            // Le poids affiché est le résultat de trois choses — la lecture brute de la carte, la référence
+            // de bol vide de la configuration en cours, et le zéro logiciel de « Zéro » — et aucune des
+            // trois n'était tracée : un chiffre faux à l'écran ne laissait aucune piste. Rythmé à une ligne
+            // par seconde et par variation franche, pour ne pas noyer le journal.
+            // `lastLoggedRaw` traité à part : la soustraction depuis `Int.MIN_VALUE` déborde, et
+            // `Math.abs(Int.MIN_VALUE)` vaut `Int.MIN_VALUE` — négatif, donc jamais au-dessus du seuil.
+            // La première ligne ne s'écrivait pas du tout, ce qu'une lecture du journal sur le robot a
+            // montré ; d'où ce premier terme, et non un simple écart.
+            val premier = lastLoggedRaw == Int.MIN_VALUE
+            val dw = if (premier) Int.MAX_VALUE else Math.abs(s.rawScaleG - lastLoggedRaw)
+            if ((dw > SCALE_LOG_G || s.tareWaiting != p.tareWaiting) &&
+                android.os.SystemClock.elapsedRealtime() - lastScaleLogMs > 1_000
+            ) {
+                lastLoggedRaw = s.rawScaleG
+                lastScaleLogMs = android.os.SystemClock.elapsedRealtime()
+                log.write(
+                    "balance",
+                    "brut ${s.rawScaleG} g · affiché " + (if (s.weightKnown) "${s.weightG} g" else "—") +
+                        " · net réel " + (s.netLoadG?.let { "$it g" } ?: "inconnu") +
+                        " · références " + (if (s.emptyBowlG == app.toque.core.machine.NO_EMPTY_BOWL_REF) "absentes"
+                            else "nu ${s.emptyBowlG} / couvert ${s.emptyBowlCoveredG}") +
+                        " · couvercle " + (if (s.lidOpen) "ouvert" else "fermé") +
+                        (if (s.tareWaiting) " · tare en attente" else "") +
+                        " · " + s.scaleState,
+                )
+            }
         }
         // --- incohérences
         if (!s.hasSample) return

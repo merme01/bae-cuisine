@@ -2,7 +2,11 @@
 
 > Bae best bae cuisine is a fork of Toque (Wuki60/MrCuisineVibeConnect). The Android package is still `app.toque`
 > and the default work folder is still `C:\Toque`; the file to install is `BaeCuisine-X.Y.Z.apk` from this repository's releases.
-> From Linux or macOS: root with Toque's `toque-setup.sh`, then `sh tools/install-robot.sh`.
+> From Linux or macOS, **Connect SKMC 1200 only, never a Smart**: root with Toque's `toque-setup.sh` (an external script,
+> not part of this repository and not audited here: it has none of the Connect/Smart checks of `toque-setup.ps1`),
+> then `sh tools/install-robot.sh`. A **Smart (SKMS 1200 A1)** must never go through `toque-setup.sh`: its Connect
+> partition addresses would destroy a Smart. Go to *[The Smart branch](#the-smart-branch-skms-1200-a1)*; once the Smart
+> is rooted by hand, `sh tools/install-robot.sh <apk> <robot IP>` installs the app on it.
 
 This file is for an AI agent (Claude, ChatGPT, Copilot…) that a person has pointed at this
 repository with a request such as *"Install Bae on my Monsieur Cuisine Connect"*. It is the
@@ -153,6 +157,39 @@ operation in the window — with a computer-use tool, or by guiding the person:
 4. Continue with the next step (`root` after `flash-twrp`, `android` after `flash-root`). Those
    steps check the robot itself, so they work the same after a GUI flash.
 
+## The Smart branch (SKMS 1200 A1)
+
+Everything above is the **Connect**. The Smart is a different machine (MT8167, Android 8.1), rooted by
+hand; `toque-setup.ps1` has **no** Smart steps and refuses a Smart on purpose. The reference document,
+in French, is [docs/INSTALLATION-SMART.fr.md](docs/INSTALLATION-SMART.fr.md): read it in full and relay
+it, do not paraphrase a step you have not read there. **Never** offer a Connect address, scatter file
+or checksum for a Smart.
+
+Tell the person, before anything else, and get a clear *yes*:
+
+1. **There is no verified way back** on the Smart: no partition backup has been read and written back
+   on this model, and the factory firmware is not published.
+2. It voids the warranty, and a mistake can leave the robot's tablet unusable.
+3. The Smart's **measured temperature is unreliable** (0 °C at rest, boiling bowl included), so Bae
+   presumes the content may be hot: at launch, after any heating and after a link bounce (a base
+   silent for more than 1.5 s counts as one). **One thing only lifts it: the person saying so**, on
+   the robot — Robot › Entretien › **"Le bol n'est pas chaud"**. It is refused during a heating and
+   while the board still reports ≥ 60 °C. **Removing the bowl lifts nothing, and neither does the
+   scale** (its gross reading scatters over 345 g with the bowl still): never tell the person to
+   "lift the bowl"; tell them to empty the hot contents, then say so on the robot.
+   While the presumption is armed, blending at speed ≥ 4 and **Turbo** ask for confirmation;
+   "Turbo quand même" starts nothing and arms the **next** press-and-hold of Turbo within 30 s. A
+   measured ≥ 60 °C still refuses Turbo outright. A guided recipe pauses at a hot step; that tap
+   authorises that step's gesture only, and any heating clears a consent given before it.
+4. The empty bowl must be weighed **twice**, in Bae: Robot › Entretien › **"Peser le bol vide"**, lid
+   off, then lid on and locked (Bae chains the second; abandoning it leaves the weight unknown with
+   the lid on, so during any heating). A net weight more than 150 g below zero is treated as unknown
+   (`Snapshot.scaleReferenceDoubtful`): weigh the empty bowl again. A heating started from the phone
+   needs a known weight of at least 150 g.
+
+On a Smart, **never leave a heating unattended**: no software guard detects a dead probe yet. And
+judge the bowl by what was cooked, never by a figure: the phone page still shows "Bol 0°" there.
+
 ## Known problems and fixes
 
 | Symptom | Cause | Fix |
@@ -166,6 +203,9 @@ operation in the window — with a computer-use tool, or by guiding the person:
 | Bae shows "Base absente" / no motor link | Magisk busybox missing | `install` again (it runs `tools/robot/setup-root.sh`) |
 | Stuck in the stock app (no Home/Back buttons on this robot) | Normal | Floating **Back to Bae** button, or `adb shell am start -n app.toque/.ui.MainActivity` |
 | `Bae s'est vu refuser les droits` toasts | Magisk policy | `install` again (it allows Bae in Magisk's database) |
+| The robot asks "which home app?" at every restart | Bae also declares `category.HOME`, and no home app is chosen | `adb shell "su -c 'cmd package set-home-activity <stock package>'"`, then choose the startup from Bae › Settings › Advanced › Startup |
+| Nothing but Bae after a restart, no way off the screen, and Bae never came up | Bae was made the home app and does not start | It gives itself up: `/data/adb/service.d/bae-home.sh` hands the home back to the stock app two minutes after a boot in which Bae neither wrote its token nor was the activity on screen |
+| Bae is **on screen but unresponsive** (frozen), no way off it | Same home app, but Android answers that Bae *is* the resumed activity | **The net deliberately does not rescue this one**: that same check is what tells a slow start-up from a broken one. Only the adb way out works: `adb connect <IP>:5555` then `adb shell "su -c 'cmd package set-home-activity <stock package>'"`, `adb reboot` |
 
 ## Undo
 

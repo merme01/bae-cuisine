@@ -22,7 +22,12 @@ interface CookDriver {
     fun start(spec: JobSpec, done: (Verdict) -> Unit)
     /** Arrête le programme en cours (toujours accepté par le contrôleur). */
     fun stop()
-    fun turboDown(accessory: Accessory, done: (Verdict) -> Unit)
+    /**
+     * @param confirmedHot accord explicite pour un coup de Turbo sur un bol **présumé** chaud. Sans lui,
+     *   une étape Turbo d'une recette ne peut pas franchir la règle de sûreté sur une base dont la
+     *   température n'est pas exploitable, quand bien même la personne aurait appuyé sur Reprendre.
+     */
+    fun turboDown(accessory: Accessory, confirmedHot: Boolean, done: (Verdict) -> Unit)
     fun turboUp()
     fun beep(kind: String) {}
     /** Journal : niveau 'I' (info), 'A' (attention), 'E' (erreur). */
@@ -44,6 +49,12 @@ class CookEngine(
     private val wall: () -> Long = System::currentTimeMillis,
     /** Exiger le capteur du bol (réglage « bol obligatoire »), comme MachineController. */
     @Volatile var requireBowl: Boolean = false,
+    /**
+     * Base réellement pilotée, lue à chaque étape : c'est elle qui dit comment une consigne en degrés
+     * devient un réglage machine (`StepMachine.toJob`, `BoardOffer.withTemperature`) — sans elle les
+     * 40 °C du Smart retombaient à 37 °C.
+     */
+    private val codec: () -> app.toque.core.protocol.BoardCodec = { app.toque.core.protocol.ConnectCodec },
 ) {
     class Add(val label: String, val grams: Int, var startWeight: Int) {
         /** Poids de départ couvercle fermé, puis couvercle ouvert (le couvercle pèse aussi) ; null tant qu'il n'est pas stable. */
@@ -62,7 +73,18 @@ class CookEngine(
     /** Couvercle posé sans être verrouillé : son poids ne compte pas comme un ingrédient. */
     val lid = app.toque.core.machine.LidTracker()
 
-    private class Run(val r: CookPlan, var hotBlendOk: Boolean, val from: String, val startedAt: Long, val scale: Double = 1.0) {
+    /**
+     * @param launchConsent accord « contenu chaud » donné **au lancement**, sur la demande de [consentPrompt].
+     *   Il ne vaut que pour les gestes que cette demande a nommés : les étapes que l'analyse a marquées
+     *   chaudes ([CookStep.hot]) et les étapes Turbo (cf. [consentFor]).
+     */
+    private class Run(val r: CookPlan, val launchConsent: Boolean, val from: String, val startedAt: Long, val scale: Double = 1.0) {
+        /**
+         * Étapes dont la personne a autorisé le geste par Reprendre, **une par une** (COOK-N1). Un drapeau
+         * unique valait pour toute la recette et pour les deux gestes : un Reprendre donné pour un mixage
+         * à l'étape 3 couvrait un Turbo à l'étape 9, après une nouvelle chauffe de 20 minutes.
+         */
+        val consented = HashSet<Int>()
         var step = 0
         var phase = ""
         var remaining = 0L
@@ -72,6 +94,11 @@ class CookEngine(
         var lidCycled = false
         var held = false
         var countdownMs = 0L
+        /**
+         * Le décompte en cours a vu le couvercle fermé. Une ouverture *pendant* un décompte retient l'étape
+         * (COOK-M1) ; un décompte armé couvercle ouvert — on vient de verser — attend simplement la fermeture.
+         */
+        var countdownSawClosed = false
         var pending = 0
         var finish: List<String> = emptyList()
         var message = ""
@@ -82,6 +109,8 @@ class CookEngine(
         var jobSawActive = false
         var jobMs = 0L
         var jobAcceptedAt = 0L
+        /** Envoi du démarrage : sans réponse au bout de [START_TIMEOUT_MS], l'étape s'interrompt (COOK-B16). */
+        var jobSubmittedAt = 0L
         // Turbo : coups de 1 s
         var turboOn = false
         var turboPending = false
@@ -107,6 +136,23 @@ class CookEngine(
     private val bowl get() = !requireBowl || !snap.hasSample || snap.bowlDetected
     private val tempC get() = snap.actualTempC
     private val steps get() = run!!.r.steps
+
+    /**
+     * L'accord « contenu chaud » qui vaut pour l'étape [i], et pour elle seule (COOK-N1) : un Reprendre
+     * donné à **cette** étape, ou l'accord du lancement si cette étape est de celles qu'il a nommées — une
+     * étape que l'analyse a marquée chaude, ou une étape Turbo (la demande du lancement nomme le Turbo dès
+     * que la recette en contient un, cf. [consentPrompt]). Une autre étape, même de mixage, même juste après,
+     * redemande : c'est le seul moyen pour qu'un accord désigne le geste qui va se produire.
+     */
+    private fun consentFor(r: Run, i: Int): Boolean {
+        if (i in r.consented) return true
+        if (!r.launchConsent) return false
+        val s = r.r.steps.getOrNull(i) ?: return false
+        // Plus de repli pour un plan qui demanderait l'accord sans marquer d'étape : tous les plans (analyse
+        // des recettes, réglage manuel du téléphone) marquent l'étape chaude, et un accord qui ne nomme aucun
+        // geste n'en couvre aucun.
+        return s.hot || s.machine?.program == StepProgram.TURBO
+    }
 
     /** Dernier instantané reçu (sans faire avancer le temps). */
     fun observe(s: Snapshot) = synchronized(lock) { snap = s }
@@ -146,8 +192,11 @@ class CookEngine(
         if (plan.steps.none { it.machine != null }) return tr("Aucun réglage du robot dans cette recette.")
         if (!snap.ready) return tr("Robot pas prêt : %s.", snap.faultMessage.ifEmpty { snap.link.label })
         if (snap.busy) return tr("Le robot est occupé : arrête d'abord le programme lancé sur son écran.")
+        // Étape de reprise hors de la recette (recette modifiée depuis la mise de côté) : on le dit, au lieu
+        // de repartir du début sans rien dire (COOK-B15).
+        if (at !in plan.steps.indices) return tr("Cette recette a changé depuis la mise de côté : relance-la depuis le début.")
         if (!bowl) return tr("Bol absent : mets le bol en place.")
-        if (plan.hotBlend && !hotBlendOk) return tr("Autorise le mixage chaud pour lancer cette recette.")
+        if (plan.hotBlend && !hotBlendOk) return consentPrompt(plan)
         val back = at in 1 until plan.steps.size || (at == 0 && remainingMs > 0)
         if (!back && lidOpen && plan.steps.firstOrNull()?.stop == Stop.AUTO) return tr("Ferme le couvercle du robot.")
         val r = Run(plan, hotBlendOk, from, wall(), scale)
@@ -160,7 +209,11 @@ class CookEngine(
             r.step = at
             r.stepMs = if (m.program == StepProgram.TURBO) pulses(m) * 2000L - 1000 else m.seconds * 1000L
             r.remaining = if (remainingMs in 1..r.stepMs) remainingMs else r.stepMs
-            r.pulsesLeft = pulses(m)
+            // Turbo : seulement les coups qui restaient (COOK-B13). Le reste publié vaut
+            // `coups × 2 s − 1 s` (cf. [turboTick]) ; un coup entamé compte pour un coup à refaire.
+            r.pulsesLeft = if (m.program == StepProgram.TURBO)
+                ((r.remaining + 1_000 + 1_999) / 2_000).toInt().coerceIn(1, pulses(m))
+            else pulses(m)
             r.turboOffAt = NEVER
             r.phase = PAUSED
             r.message = tr("Reprise : vérifie le bol, puis touche Reprendre.")
@@ -179,7 +232,13 @@ class CookEngine(
             "resume" -> {
                 if (r.phase != PAUSED) return tr("La cuisson n'est pas en pause.")
                 if (lidOpen) return tr("Ferme le couvercle pour reprendre.")
-                if (r.hotPause) { r.hotBlendOk = true; r.hotPause = false }   // Reprendre = accord explicite (hotBlendConfirmed)
+                if (r.hotPause) {
+                    // Reprendre = accord explicite, pour le geste de **cette** étape et pour elle seule (COOK-N1).
+                    r.consented += r.step
+                    r.hotPause = false
+                    val geste = if (steps[r.step].machine?.program == StepProgram.TURBO) "Turbo" else "mixage"
+                    driver.journal('A', "sécurité", "cuisson « ${r.r.title} » : accord « contenu chaud » donné pour le $geste de l'étape ${r.step + 1}")
+                }
                 cook(r.step, r.remaining > 0); null
             }
             "stop" -> {
@@ -194,6 +253,9 @@ class CookEngine(
             }
             "wait" -> {
                 if (r.phase != COUNTDOWN) return tr("Pas de reprise en cours.")
+                // Étape enchaînée : une vraie retenue, levée par Reprendre et par rien d'autre (COOK-M1).
+                // `enter()` y relançait le décompte, et le moteur repartait 5 s plus tard.
+                if (steps[r.pending].stop == Stop.AUTO) { hold(r, r.pending, tr("En attente : touche Reprendre pour lancer l'étape.")); return null }
                 r.step = r.pending; enter(r.pending); r.held = true; null
             }
             "timer" -> {
@@ -250,7 +312,16 @@ class CookEngine(
                 else if (!machineStep && a != null && weightOk && r.sawOpen) resolve()
             }
             COUNTDOWN -> {
-                if (s.lidOpen) { enter(r.pending); r.message = tr("Couvercle ouvert : reprise annulée."); return }
+                if (s.lidOpen) {
+                    // Couvercle ouvert **pendant** le décompte d'une étape enchaînée : la reprise est retenue
+                    // jusqu'à Reprendre (COOK-M1) ; le décompte se réarmait, et le moteur repartait 5 s après
+                    // la fermeture. Un décompte armé couvercle ouvert (on vient de verser) attend la fermeture.
+                    if (r.countdownSawClosed && steps[r.pending].stop == Stop.AUTO)
+                        hold(r, r.pending, tr("Couvercle ouvert : reprise retenue. Ferme-le, puis touche Reprendre."))
+                    else { enter(r.pending); r.message = tr("Couvercle ouvert : reprise annulée.") }
+                    return
+                }
+                r.countdownSawClosed = true
                 r.countdownMs -= dt
                 if (r.countdownMs <= 0) cook(r.pending)
             }
@@ -287,6 +358,12 @@ class CookEngine(
         val m = steps[r.step].machine ?: return enter(r.step + 1, true)
         if (lidOpen) { motorOff(); r.phase = PAUSED; r.message = tr("Couvercle ouvert : pause."); return }
         if (m.program == StepProgram.TURBO) return turboTick(r, m)
+        // Démarrage envoyé, aucune réponse (COOK-B16) : on n'attend pas pour toujours. L'arrêt part d'abord
+        // (`motorOff`, programme encore à notre nom), pour qu'un démarrage accepté en retard soit coupé.
+        if (r.jobLabel != null && !r.jobAccepted && now - r.jobSubmittedAt > START_TIMEOUT_MS) {
+            motorOff()
+            return interrupted(r, tr("le robot n'a pas répondu"))
+        }
         if (r.jobLabel == null || !r.jobAccepted) return
         val s = snap
         val mine = s.jobLabel == r.jobLabel
@@ -313,7 +390,7 @@ class CookEngine(
             JobState.FINISHED -> if (r.jobSawActive || now - r.jobAcceptedAt > START_TIMEOUT_MS) {
                 r.jobLabel = null
                 r.remaining = 0
-                next(r)
+                if (s.endedByStop) stoppedAtTheEnd(r) else next(r)
             }
             JobState.ABORTED -> if (r.jobSawActive || now - r.jobAcceptedAt > START_TIMEOUT_MS) {
                 interrupted(r, s.faultMessage.ifEmpty { s.endReason.ifEmpty { tr("arrêté") } })
@@ -326,6 +403,19 @@ class CookEngine(
     private fun next(r: Run) {
         val n = steps.getOrNull(r.step + 1)
         if (n != null && n.stop == Stop.AUTO) cook(r.step + 1) else enter(r.step + 1, true)
+    }
+
+    /**
+     * Étape finie, mais par un Stop pendant l'arrêt final (relecture du 29/12) : elle compte comme faite,
+     * et la suivante, si elle fait tourner le moteur, attend Reprendre — un Stop n'est jamais suivi d'un
+     * démarrage automatique, ni enchaîné ni après un décompte.
+     */
+    private fun stoppedAtTheEnd(r: Run) {
+        val n = steps.getOrNull(r.step + 1)
+        driver.journal('I', "cuisson", "cuisson « ${r.r.title} » : étape ${r.step + 1} arrêtée à sa fin, rien n'enchaîne")
+        if (n?.machine != null && n.stop != Stop.END && n.stop != Stop.ADD && n.stop != Stop.HAND)
+            hold(r, r.step + 1, tr("Arrêté : touche Reprendre pour lancer l'étape suivante."))
+        else enter(r.step + 1)
     }
 
     private fun interrupted(r: Run, why: String) {
@@ -398,10 +488,20 @@ class CookEngine(
         countdown(i)
     }
 
+    /** Étape [i] retenue : rien ne part avant Reprendre, qui la lance depuis son début (COOK-M1). */
+    private fun hold(r: Run, i: Int, why: String) {
+        motorOff()
+        r.step = i
+        r.remaining = 0
+        r.hotPause = false
+        r.phase = PAUSED
+        r.message = why
+    }
+
     private fun countdown(i: Int) {
         val r = run!!
         motorOff()
-        r.phase = COUNTDOWN; r.pending = i; r.countdownMs = COUNTDOWN_MS
+        r.phase = COUNTDOWN; r.pending = i; r.countdownMs = COUNTDOWN_MS; r.countdownSawClosed = !lidOpen
         driver.beep("short")
     }
 
@@ -413,10 +513,21 @@ class CookEngine(
         if (lidOpen) { r.phase = PAUSED; r.message = tr("Couvercle ouvert : ferme-le pour continuer."); motorOff(); return }
         if (!bowl) { r.phase = PAUSED; r.message = tr("Bol absent."); motorOff(); return }
         // Safety.kt juge sur la température RÉELLE du contenu (bol déjà chaud avant la recette, par ex.)
-        val hotNow = tempC >= 60
-        if (m.program == StepProgram.TURBO && hotNow) { r.phase = PAUSED; r.message = tr("Turbo refusé : contenu à %d °C (60 °C maximum).", tempC); motorOff(); return }
-        if ((s.hot || (hotNow && m.program != StepProgram.TURBO && m.tempC == 0 && (m.program == StepProgram.KNEAD || m.speed >= 4))) && !r.hotBlendOk) {
-            r.phase = PAUSED; r.hotPause = true; r.message = HOT_MESSAGE; motorOff(); return
+        val hotNow = tempC >= Limits.HOT_C
+        if (m.program == StepProgram.TURBO && hotNow) {
+            r.phase = PAUSED; motorOff()
+            // Même règle que SafetyPolicy (COOK-N2) : sur une base qui écrête sa publication à la consigne,
+            // le chiffre est un minorant, et la carte le garde jusqu'au retrait du bol — attendre n'y fait
+            // rien. Le message dit quoi faire, sans quoi Reprendre rejouait le même refus en boucle.
+            r.message = if (snap.tempReliable)
+                tr("Turbo refusé : contenu à %d °C (60 °C maximum). Attends qu'il refroidisse, puis touche Reprendre.", tempC)
+            else tr("Turbo refusé : contenu à au moins %d °C (60 °C maximum). Vide le bol ou attends qu'il refroidisse, puis touche Reprendre.", tempC)
+            return
+        }
+        if ((s.hot || (hotNow && m.program != StepProgram.TURBO && m.tempC == 0 && (m.program == StepProgram.KNEAD || m.speed >= 4))) && !consentFor(r, i)) {
+            r.phase = PAUSED; r.hotPause = true; motorOff()
+            r.message = if (m.program == StepProgram.TURBO) TURBO_HOT_MESSAGE else HOT_MESSAGE
+            return
         }
         r.phase = COOKING; r.message = ""
         // Turbo : N coups de 1 s séparés de 1 s (Safety.kt : 3 s max par appui), jamais N secondes d'affilée
@@ -429,7 +540,7 @@ class CookEngine(
         if (m.program == StepProgram.TURBO) return turboTick(r, m)
         if (r.remaining < Limits.MIN_MS) { r.remaining = 0; return next(r) }   // reste < 1 s : étape finie
         val label = tr("%s · étape %d", r.r.title.take(60), i + 1)
-        val base = m.toJob(label, r.hotBlendOk) ?: return
+        val base = m.toJob(label, consentFor(r, i), codec()) ?: return
         // reprise : seulement le temps restant
         val spec = if (r.remaining == base.totalMs) base
         else base.copy(totalMs = r.remaining, phases = if (base.cyclic) base.phases else base.phases.map { it.copy(durationMs = r.remaining) })
@@ -440,7 +551,7 @@ class CookEngine(
 
     private fun submit(r: Run, spec: JobSpec) {
         val g = ++gen
-        r.jobLabel = spec.label; r.jobAccepted = false; r.jobSawActive = false; r.jobMs = spec.totalMs
+        r.jobLabel = spec.label; r.jobAccepted = false; r.jobSawActive = false; r.jobMs = spec.totalMs; r.jobSubmittedAt = now
         driver.start(spec) { v -> onStart(g, v) }
     }
 
@@ -471,7 +582,7 @@ class CookEngine(
             if (snap.motorOn || snap.rpm > 0) return   // le contrôleur refuserait (« moving ») : on attend l'arrêt
             r.turboPending = true
             val g = gen
-            driver.turboDown(m.accessory) { v -> onTurbo(g, v) }
+            driver.turboDown(m.accessory, consentFor(r, r.step)) { v -> onTurbo(g, v) }
         }
     }
 
@@ -490,7 +601,11 @@ class CookEngine(
     private fun refused(r: Run, v: Verdict) {
         motorOff()
         r.phase = PAUSED
-        if (v.has(SafetyPolicy.HOT_BLEND)) { r.hotPause = true; r.message = HOT_MESSAGE }
+        if (v.has(SafetyPolicy.HOT_BLEND)) {
+            r.hotPause = true
+            // Le geste de **cette** étape-ci : c'est lui que la reprise va autoriser.
+            r.message = if (r.r.steps.getOrNull(r.step)?.machine?.program == StepProgram.TURBO) TURBO_HOT_MESSAGE else HOT_MESSAGE
+        }
         else r.message = tr("Refusé par la sécurité du robot : %s.", v.violations.joinToString(" ; ") { it.message })
         driver.journal('A', "sécurité", "cuisson « ${r.r.title} » : étape ${r.step + 1} refusée : " +
             v.violations.joinToString(" ; ") { it.code + " — " + it.message })
@@ -584,7 +699,24 @@ class CookEngine(
         private const val NEVER = Long.MIN_VALUE / 4
         /** Sans signe du programme accepté au bout de ce délai : l'étape est considérée interrompue. */
         const val START_TIMEOUT_MS = 10_000L
+        /**
+         * Les deux messages de pause, et les trois demandes d'accord au lancement, **nomment le geste qu'on
+         * va autoriser**. Depuis que le Turbo sur contenu présumé chaud est confirmable (28/12), un accord
+         * demandé au nom du « mixage chaud » aurait porté sur autre chose que ce qui allait se produire :
+         * un accord qui désigne le mauvais geste ne vaut rien.
+         */
         val HOT_MESSAGE: String get() = tr("Contenu chaud : appuie sur Reprendre pour autoriser le mixage (bouchon en place).")
+        val TURBO_HOT_MESSAGE: String get() = tr("Contenu peut-être chaud : appuie sur Reprendre pour autoriser le Turbo (bouchon en place).")
+        val blendConsentPrompt: String get() = tr("Autorise le mixage chaud pour lancer cette recette.")
+        val turboConsentPrompt: String get() = tr("Autorise le Turbo sur un bol peut-être chaud pour lancer cette recette.")
+        val bothConsentPrompt: String get() = tr("Autorise le mixage chaud et le Turbo sur un bol peut-être chaud pour lancer cette recette.")
+
+        /** La demande d'accord qui correspond aux gestes que cette recette contient réellement. */
+        fun consentPrompt(plan: CookPlan): String {
+            val turbo = plan.steps.any { it.machine?.program == StepProgram.TURBO }
+            val other = plan.steps.any { it.machine != null && it.machine.program != StepProgram.TURBO }
+            return if (turbo && other) bothConsentPrompt else if (turbo) turboConsentPrompt else blendConsentPrompt
+        }
 
         fun settingMap(m: StepMachine): Map<String, Any?> = linkedMapOf(
             "program" to m.program.key, "seconds" to m.seconds, "speed" to m.speed, "tempC" to m.tempC,

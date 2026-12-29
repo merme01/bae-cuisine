@@ -28,10 +28,23 @@ class LidTracker {
     private var closedAt = 0L
     private var closedSteady: Int? = null
     private var learning: Int? = null
+    /** Échelle de la série de poids suivie : net connu, ou brut. Cf. [feed]. */
+    private var knownScale: Boolean? = null
 
     fun feed(nowMs: Long, s: Snapshot) {
         if (!s.hasSample) { forget(); lidOpen = null; net = 0; return }
-        val w = s.weightG
+        // **Barrière délibérée, et non une chance.** Quand une référence de bol vide apparaît ou se perd
+        // (`MachineController.observeTare`, les deux pesées de l'entretien), la série change d'échelle de
+        // tout le poids du bol d'un seul échantillon à l'autre. Un apprentissage en cours y verrait ce saut
+        // comme « le couvercle » et retiendrait « bol + couvercle » : il serait alors soustrait deux fois
+        // (une fois ici, une fois par la référence) sur l'affichage des ajouts. Aujourd'hui le bol du Smart
+        // (1 475 g) place ce saut hors des bornes [MIN_LID]..[MAX_LID] et l'apprentissage le rejette — mais
+        // c'est un accident de valeur, pas une règle : un bol plus léger passerait. On reprend donc les
+        // repères à chaque changement d'échelle, exactement comme après une tare.
+        if (knownScale != null && knownScale != s.weightKnown) tared()
+        knownScale = s.weightKnown
+        // Lecture valable pour une différence : net quand il est connu, brut sinon (cf. Snapshot.trendWeightG).
+        val w = s.trendWeightG
         // pendant un programme la base n'envoie pas de poids
         if (s.running) { closedBase = null; closedSteady = null; last = Int.MIN_VALUE; steady = false; return }
         if (last == Int.MIN_VALUE || abs(w - last) > STEADY_G) { last = w; steadyAt = nowMs }

@@ -9,12 +9,16 @@ import app.toque.core.json.list
 import app.toque.core.json.obj
 import app.toque.core.json.str
 import app.toque.core.machine.Accessory
+import app.toque.core.machine.BoardOffer
+import app.toque.core.machine.HeatState
 import app.toque.core.machine.JobKind
 import app.toque.core.machine.JobSpec
 import app.toque.core.machine.Programs
 import app.toque.core.machine.SafetyPolicy
 import app.toque.core.machine.Setting
 import app.toque.core.machine.Violation
+import app.toque.core.protocol.BoardCodec
+import app.toque.core.protocol.ConnectCodec
 import app.toque.core.protocol.Direction
 import app.toque.core.protocol.Mcc
 import app.toque.core.protocol.Operation
@@ -59,6 +63,9 @@ data class StepMachine(
 ) {
     val temperatureLevel: Int get() = Mcc.levelAtMost(tempC)
 
+    /** Ce réglage chauffe-t-il ? Même règle que [Setting.heated] (`Heating.heats`), sur le réglage machine qu'il deviendra. */
+    val heats: Boolean get() = toSetting().heated
+
     val summary: String
         get() = when (program) {
             StepProgram.TURBO -> if (pulses > 0) "Turbo × $pulses" else "Turbo"
@@ -74,34 +81,68 @@ data class StepMachine(
             }
         }
 
-    /** Travail exécutable par la machine (sauf Turbo, piloté à l'appui). */
-    fun toJob(label: String, hotBlendConfirmed: Boolean = false): JobSpec? {
+    /**
+     * Degré que [codec] exécutera pour cette étape : la consigne elle-même quand la base la tient (les 40 °C
+     * du Smart), sinon celui du cran de l'application (la règle de [toJob]). 0 : sans chauffe.
+     */
+    fun boardCelsius(codec: BoardCodec): Int = when {
+        tempC <= 0 -> 0
+        codec.levelForCelsius(tempC) < 0 && tempC in codec.boardTemperaturesC -> tempC
+        else -> codec.celsiusForLevel(temperatureLevel)
+    }
+
+    /**
+     * Travail exécutable par la machine (sauf Turbo, piloté à l'appui).
+     *
+     * [codec] : la base qui l'exécutera. La consigne en degrés passe par `BoardOffer.withTemperature`,
+     * comme sur l'écran Manuel : un degré que la table de l'application n'a pas mais que la base tient (les
+     * 40 °C du Smart) part avec son cran du fil, au lieu de retomber au cran du dessous (37 °C). Un degré
+     * qu'aucune des deux tables ne tient garde la règle d'avant (cran le plus proche sans dépasser).
+     */
+    fun toJob(label: String, hotBlendConfirmed: Boolean = false, codec: BoardCodec = ConnectCodec): JobSpec? {
         val ms = seconds * 1000L
         return when (program) {
             StepProgram.MANUAL -> Programs.manual(
                 speed, temperatureLevel,
                 if (reverse) Direction.COUNTER_CLOCKWISE else Direction.CLOCKWISE,
                 ms, accessory, hotBlendConfirmed, label,
-            )
-            StepProgram.KNEAD -> Programs.knead(ms).copy(label = label)
-            StepProgram.STEAM -> Programs.steam(ms).copy(label = label)
-            StepProgram.TOAST -> Programs.toast(ms).copy(label = label)
+            ).let { job ->
+                if (tempC <= 0 || codec.levelForCelsius(tempC) >= 0) job
+                else job.copy(phases = job.phases.map { ph ->
+                    BoardOffer.withTemperature(ph.setting, tempC, codec)?.let { ph.copy(setting = it) } ?: ph
+                })
+            }
+            // L'accord suit aussi les programmes : Pétrir tourne à la vitesse 4, que la règle du mixage
+            // chaud couvre. Sans lui, Reprendre sur une étape Pétrir « contenu chaud » reposait la même
+            // question à chaque appui.
+            StepProgram.KNEAD -> Programs.knead(ms).copy(label = label, hotBlendConfirmed = hotBlendConfirmed)
+            StepProgram.STEAM -> Programs.steam(ms).copy(label = label, hotBlendConfirmed = hotBlendConfirmed)
+            StepProgram.TOAST -> Programs.toast(ms).copy(label = label, hotBlendConfirmed = hotBlendConfirmed)
             StepProgram.TURBO -> null
         }
     }
 
-    /** Problèmes de sécurité indépendants de l'état de la machine. */
-    fun violations(): List<Violation> {
-        if (program == StepProgram.TURBO) {
-            val v = ArrayList<Violation>()
-            if (accessory == Accessory.WHISK) v += Violation("accessory_turbo", tr("Pas de Turbo avec le fouet"))
-            return v
-        }
+    /**
+     * Problèmes de sécurité indépendants de l'état de la machine.
+     *
+     * [codec] décrit la base devant laquelle on juge le réglage : par défaut le Connect, parce que
+     * la validation des recettes (import, synchro) se fait sans robot. L'interface, elle, passe le
+     * codec de la base réellement pilotée, pour que le refus soit celui de ce robot-là.
+     */
+    fun violations(codec: BoardCodec = ConnectCodec): List<Violation> {
+        // Turbo : pas de JobSpec (il se pilote à l'appui), on juge le réglage seul, base comprise.
+        // L'écran ne montre que le premier motif : « Pas de Turbo avec le fouet » nomme le vrai
+        // problème, la limite de vitesse du fouet n'en étant que la conséquence.
+        if (program == StepProgram.TURBO)
+            return SafetyPolicy.checkSetting(Programs.turboSetting(), JobKind.TURBO, accessory, HeatState(), true, codec)
+                .sortedBy { if (it.code == "accessory_turbo") 0 else 1 }
         val v = ArrayList<Violation>()
-        if (tempC != 0 && Mcc.levelForCelsius(tempC) < 0)
+        if (tempC != 0 && tempC !in codec.boardTemperaturesC)
             v += Violation("temp_table", tr("Température %d °C absente de la machine", tempC))
-        val job = toJob("vérification") ?: return v
-        v += SafetyPolicy.checkJob(job, null)
+        val job = toJob("vérification", codec = codec) ?: return v
+        // Contrôle a priori : les règles de la base visée, dites explicitement. Le contrôleur
+        // revérifie tout avec le codec de la base réellement pilotée.
+        v += SafetyPolicy.checkJob(job, HeatState(), codec)
         return v
     }
 

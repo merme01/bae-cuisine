@@ -1,6 +1,7 @@
 package app.toque.core.cook
 
 import app.toque.core.Bench
+import app.toque.core.SmartBench
 import app.toque.core.machine.Accessory
 import app.toque.core.machine.ControllerConfig
 import app.toque.core.machine.JobSpec
@@ -30,6 +31,8 @@ class EngineBench(config: ControllerConfig = ControllerConfig()) {
     val specs = ArrayList<JobSpec>()
     val verdicts = ArrayList<Verdict>()
     var presses = 0
+    /** L'accord « bol peut-être chaud » reçu à chaque coup de Turbo : il doit traverser tout le chemin. */
+    val turboConsents = ArrayList<Boolean>()
     val driver = object : CookDriver {
         override fun start(spec: JobSpec, done: (Verdict) -> Unit) {
             specs += spec
@@ -38,8 +41,9 @@ class EngineBench(config: ControllerConfig = ControllerConfig()) {
             done(v)
         }
         override fun stop() { b.c.stop() }
-        override fun turboDown(accessory: Accessory, done: (Verdict) -> Unit) {
-            val v = b.c.turboPress(accessory)
+        override fun turboDown(accessory: Accessory, confirmedHot: Boolean, done: (Verdict) -> Unit) {
+            turboConsents += confirmedHot
+            val v = b.c.turboPress(accessory, confirmedHot)
             if (v.ok) presses++
             verdicts += v
             done(v)
@@ -70,6 +74,40 @@ class EngineBench(config: ControllerConfig = ControllerConfig()) {
     fun view() = e.view()!!
     fun lid(open: Boolean) { b.board.lidOpen = open; run(300) }
     fun pour(g: Int) { b.board.contentWeightG += g; run(2_000) }
+}
+
+/**
+ * Le même moteur de cuisson branché sur le **contrôleur du Smart** (`SmartBench`) : la base ne mesure rien,
+ * la présomption « contenu chaud » est armée d'emblée. C'est là que les accords se jouent.
+ */
+class SmartEngineBench {
+    val b = SmartBench()
+    val specs = ArrayList<JobSpec>()
+    val turboConsents = ArrayList<Boolean>()
+    var presses = 0
+    val driver = object : CookDriver {
+        override fun start(spec: JobSpec, done: (Verdict) -> Unit) { specs += spec; done(b.c.startJob(spec)) }
+        override fun stop() { b.c.stop() }
+        override fun turboDown(accessory: Accessory, confirmedHot: Boolean, done: (Verdict) -> Unit) {
+            turboConsents += confirmedHot
+            val v = b.c.turboPress(accessory, confirmedHot)
+            if (v.ok) presses++
+            done(v)
+        }
+        override fun turboUp() = b.c.turboRelease()
+    }
+    val e = CookEngine(driver, wall = { 42L }, codec = { app.toque.core.protocol.SmartCodec() })
+
+    init { b.step(600); tick() }
+
+    fun tick() = e.tick(b.clock.now, b.c.snapshot())
+    fun run(ms: Long) { repeat((ms / 100).toInt()) { b.step(100); tick() } }
+    fun until(maxMs: Long = 120_000, cond: () -> Boolean): Boolean {
+        var t = 0L
+        while (t < maxMs) { if (cond()) return true; b.step(100); tick(); t += 100 }
+        return cond()
+    }
+    fun view() = e.view()!!
 }
 
 class CookEngineTest {
@@ -215,7 +253,42 @@ class CookEngineTest {
     }
 
     private fun single(m: StepMachine, title: String = "Mode manuel · test", hot: Boolean = false) =
-        CookPlan("manuel", title, listOf(CookStep("Réglage manuel", m, null, Stop.AUTO, false, 0)), hot, 0)
+        CookPlan("manuel", title, listOf(CookStep("Réglage manuel", m, null, Stop.AUTO, hot, 0)), hot, 0)
+
+    /**
+     * L'accord du lancement ne vaut que pour les gestes nommés : un plan qui demande l'accord (`hotBlend`)
+     * sans marquer l'étape de mixage ne la couvre plus (le repli d'avant la couvrait). Le réglage manuel du
+     * téléphone marque désormais son étape, comme l'analyse.
+     */
+    @Test fun aLaunchConsentDoesNotCoverAnUnmarkedStep() {
+        val x = EngineBench()
+        heat(x)
+        val p = CookPlan("manuel", "Mode manuel · test", listOf(CookStep("Réglage manuel", manual(5, 5), null, Stop.AUTO, false, 0)), true, 0)
+        assertNull(x.e.start(p, true))
+        assertTrue(x.until(6_000) { x.e.phase == "paused" })
+        assertEquals(CookEngine.HOT_MESSAGE, x.view()["message"])
+        assertTrue(x.specs.isEmpty())
+    }
+
+    /** Une seule règle « ce réglage chauffe » (core) : Vapeur et Rissoler chauffent même à `tempC = 0`. */
+    @Test fun oneSharedHeatingRule() {
+        assertTrue(StepMachine(StepProgram.STEAM, seconds = 60).heats)
+        assertTrue(StepMachine(StepProgram.TOAST, seconds = 60).heats)
+        assertTrue(manual(60, 1, 37).heats)
+        assertFalse(manual(60, 5).heats)
+        assertFalse(StepMachine(StepProgram.KNEAD, seconds = 60).heats)
+        assertFalse(StepMachine(StepProgram.TURBO, seconds = 2, pulses = 2).heats)
+        val toastAtZero = app.toque.core.machine.Setting(app.toque.core.protocol.Operation.TOAST, 0, 0, app.toque.core.protocol.Direction.COUNTER_CLOCKWISE)
+        assertTrue(toastAtZero.heated)
+    }
+
+    @Test fun aMarkedManualStepIsCoveredByTheLaunchConsent() {
+        val x = EngineBench()
+        heat(x)
+        assertNull(x.e.start(single(manual(5, 5), hot = true), true))
+        assertTrue(x.until(6_000) { x.specs.isNotEmpty() })
+        assertTrue(x.specs.last().hotBlendConfirmed)
+    }
 
     @Test fun lidOpenedWhileCookingPausesThenResumesWithTheRemainingTime() {
         val x = EngineBench()
@@ -286,6 +359,12 @@ class CookEngineTest {
         assertEquals("countdown", x.e.phase)  // fin du minuteur : « Mélanger » (enchaînée) après le décompte
         assertEquals(4, x.view()["step"])
         assertNull(x.e.control("wait"))
+        // « Attendre » tient (COOK-M1) : rien ne repart tout seul, il faut un Reprendre explicite.
+        val before = x.specs.size
+        x.run(15_000)
+        assertEquals(CookEngine.PAUSED, x.e.phase)
+        assertEquals(before, x.specs.size)
+        assertNull(x.e.control("resume"))
         assertTrue(x.until(20_000) { x.e.phase == "done" })
     }
 
@@ -306,6 +385,10 @@ class CookEngineTest {
     }
 
     private fun heat(x: EngineBench) {
+        // Il faut d'abord quelque chose à chauffer : la règle de chauffe à vide refuse de démarrer une
+        // chauffe sur un bol mesuré vide (`SafetyPolicy.checkDryHeatStart`).
+        x.b.board.contentWeightG = 600
+        x.run(1_000)
         // contenu chauffé à 100 °C par le contrôleur lui-même (la base simulée monte de 0,8 °C/s)
         assertTrue(x.b.c.startJob(app.toque.core.machine.Programs.manual(1, 13, app.toque.core.protocol.Direction.CLOCKWISE, 90_000)).ok)
         assertTrue(x.until(95_000) { x.b.snap.state == JobState.FINISHED })
@@ -333,7 +416,7 @@ class CookEngineTest {
         val e = CookEngine(object : CookDriver {
             override fun start(spec: JobSpec, done: (Verdict) -> Unit) { ops += "start"; done(Verdict.OK) }
             override fun stop() { ops += "stop" }
-            override fun turboDown(accessory: Accessory, done: (Verdict) -> Unit) { ops += "turbo"; done(Verdict.refuse("turbo_hot", "Turbo interdit : contenu à 80 °C (≥ 60 °C)")) }
+            override fun turboDown(accessory: Accessory, confirmedHot: Boolean, done: (Verdict) -> Unit) { ops += "turbo"; done(Verdict.refuse("turbo_hot", "Turbo interdit : contenu à 80 °C (≥ 60 °C)")) }
             override fun turboUp() { ops += "up" }
         })
         val cold = Snapshot(link = LinkState.READY, hasSample = true, bowlDetected = true, actualTempC = 30)
@@ -384,6 +467,55 @@ class CookEngineTest {
         assertTrue(x.until(10_000) { x.e.phase == "done" })
     }
 
+    /**
+     * **Une étape Turbo demande l'accord du Turbo, pas celui du « mixage chaud ».** Le Turbo sur contenu
+     * présumé chaud est devenu confirmable le 28/12 ; il passait alors par le message du mixage, qui
+     * nommait une autre action que celle qu'on allait autoriser. Demander un accord en désignant le
+     * mauvais geste, c'est demander un accord qui ne vaut rien.
+     */
+    @Test fun aTurboStepAsksForTheTurboConsentAndNotTheBlendOne() {
+        val x = EngineBench()
+        heat(x)
+        val p = CookPlan("t", "Turbo", listOf(
+            CookStep("Turbo 2 coups.", StepMachine(StepProgram.TURBO, seconds = 2, pulses = 2), null, Stop.AUTO, false, 0)), true, 0)
+        assertEquals(CookEngine.turboConsentPrompt, x.e.start(p, false))
+        assertNull("l'accord donné, la recette part", x.e.start(p, true))
+    }
+
+    /**
+     * **L'accord traverse jusqu'au Turbo.** `CookDriver.turboDown` ne le portait pas : une étape Turbo
+     * confirmée par Reprendre arrivait au contrôleur sans accord et s'y faisait refuser — l'impasse des
+     * recettes à étape Turbo restait entière sur un Smart, le message en moins. Le chemin complet est
+     * CookEngine → CookDriver → MachineClient → MachineService → `MachineController.turboPress`.
+     */
+    @Test fun theTurboConsentReachesTheController() {
+        val x = EngineBench()
+        val p = CookPlan("t", "Turbo", listOf(
+            CookStep("Turbo 2 coups.", StepMachine(StepProgram.TURBO, seconds = 2, pulses = 2), null, Stop.AUTO, false, 0)), true, 0)
+        assertNull(x.e.start(p, true))
+        assertTrue(x.until(10_000) { x.turboConsents.isNotEmpty() })
+        assertTrue("l'accord est arrivé jusqu'au contrôleur : ${x.turboConsents}", x.turboConsents.all { it })
+    }
+
+    /** Sans accord, le Turbo part sans accord : rien ne l'invente en chemin. */
+    @Test fun aTurboWithoutConsentCarriesNone() {
+        val x = EngineBench()
+        val p = CookPlan("t", "Turbo", listOf(
+            CookStep("Turbo 2 coups.", StepMachine(StepProgram.TURBO, seconds = 2, pulses = 2), null, Stop.AUTO, false, 0)), false, 0)
+        assertNull(x.e.start(p, false))
+        assertTrue(x.until(10_000) { x.turboConsents.isNotEmpty() })
+        assertTrue("aucun accord inventé : ${x.turboConsents}", x.turboConsents.none { it })
+    }
+
+    /** Et une recette qui mélange les deux gestes les nomme tous les deux : on autorise ce qui va arriver. */
+    @Test fun aPlanWithBothGesturesNamesBoth() {
+        val x = EngineBench()
+        val p = CookPlan("t", "Les deux", listOf(
+            CookStep("Mixer.", manual(10, 6), null, Stop.AUTO, false, 0),
+            CookStep("Turbo.", StepMachine(StepProgram.TURBO, seconds = 2, pulses = 2), null, Stop.AUTO, false, 0)), true, 0)
+        assertEquals(CookEngine.bothConsentPrompt, x.e.start(p, false))
+    }
+
     @Test fun contentAlreadyHotPausesUntilResumeConfirms() {
         val x = EngineBench()
         heat(x)
@@ -403,7 +535,7 @@ class CookEngineTest {
         val e = CookEngine(object : CookDriver {
             override fun start(spec: JobSpec, done: (Verdict) -> Unit) { ops += "start"; pending = done }
             override fun stop() { ops += "stop" }
-            override fun turboDown(accessory: Accessory, done: (Verdict) -> Unit) {}
+            override fun turboDown(accessory: Accessory, confirmedHot: Boolean, done: (Verdict) -> Unit) {}
             override fun turboUp() {}
         })
         val s = Snapshot(link = LinkState.READY, hasSample = true, bowlDetected = true)
@@ -423,7 +555,7 @@ class CookEngineTest {
         val e = CookEngine(object : CookDriver {
             override fun start(spec: JobSpec, done: (Verdict) -> Unit) = done(Verdict.OK)
             override fun stop() {}
-            override fun turboDown(accessory: Accessory, done: (Verdict) -> Unit) {}
+            override fun turboDown(accessory: Accessory, confirmedHot: Boolean, done: (Verdict) -> Unit) {}
             override fun turboUp() {}
         }, requireBowl = true)
         val plan = StepAnalysis.plan(pancake)
@@ -473,5 +605,228 @@ class CookEngineTest {
         assertFalse(CookEngine.occupies(CookEngine.STOPPED))
         for (p in listOf(CookEngine.COOKING, CookEngine.ADD, CookEngine.HAND, CookEngine.COUNTDOWN, CookEngine.PAUSED, CookEngine.TIMER))
             assertTrue(p, CookEngine.occupies(p))
+    }
+
+    // ------------------------------------------------ audit du 28/12 : accords par étape, retenue, délais
+
+    /**
+     * **COOK-N1 : un Reprendre donné pour un mixage n'autorise pas un Turbo plus loin.** L'accord est
+     * porté par étape et par geste ; il partait jusqu'ici dans toutes les étapes suivantes, nouvelle chauffe
+     * comprise.
+     */
+    @Test fun aResumeForABlendDoesNotConsentToALaterTurbo() {
+        val x = SmartEngineBench()
+        val p = CookPlan("n1", "Mixer, cuire, Turbo", listOf(
+            CookStep("Mixer.", manual(5, 5), null, Stop.AUTO, false, 0),
+            CookStep("Cuire.", manual(20, 1, 100), null, Stop.AUTO, false, 0),
+            CookStep("Turbo.", StepMachine(StepProgram.TURBO, seconds = 2, pulses = 2), null, Stop.AUTO, false, 0),
+            CookStep("Servir.", null, null, Stop.END, false, 0),
+        ), false, 0)
+        assertNull(x.e.start(p, false))
+        assertTrue(x.until(15_000) { x.e.phase == CookEngine.PAUSED })
+        assertEquals(CookEngine.HOT_MESSAGE, x.view()["message"])
+        assertNull(x.e.control("resume"))               // accord pour le mixage de l'étape 1, et elle seule
+        assertTrue(x.until(120_000) { x.turboConsents.isNotEmpty() })
+        assertFalse("l'accord du mixage ne vaut pas pour le Turbo : ${x.turboConsents}", x.turboConsents.first())
+        assertTrue(x.until(10_000) { x.e.phase == CookEngine.PAUSED })
+        assertEquals(CookEngine.TURBO_HOT_MESSAGE, x.view()["message"])
+        assertNull(x.e.control("resume"))               // accord pour le Turbo de l'étape 3
+        assertTrue(x.until(30_000) { x.e.phase == CookEngine.DONE })
+        assertTrue(x.turboConsents.last())
+        assertEquals(2, x.presses)
+    }
+
+    /** Et un accord donné à une étape de mixage ne vaut pas pour le mixage suivant. */
+    @Test fun aResumeConsentsToItsOwnStepOnly() {
+        val x = SmartEngineBench()
+        val p = CookPlan("n1b", "Deux mixages", listOf(
+            CookStep("Mixer.", manual(3, 5), null, Stop.AUTO, false, 0),
+            CookStep("Mixer encore.", manual(3, 6), null, Stop.AUTO, false, 0),
+            CookStep("Servir.", null, null, Stop.END, false, 0),
+        ), false, 0)
+        assertNull(x.e.start(p, false))
+        assertTrue(x.until(15_000) { x.e.phase == CookEngine.PAUSED })
+        assertNull(x.e.control("resume"))
+        assertTrue(x.until(30_000) { x.view()["step"] == 1 && x.e.phase == CookEngine.PAUSED })
+        assertEquals(CookEngine.HOT_MESSAGE, x.view()["message"])
+        assertFalse("la seconde étape part sans accord : ${x.specs.last()}", x.specs.last().hotBlendConfirmed)
+    }
+
+    /**
+     * Les 40 °C du Smart : la consigne passe par `BoardOffer.withTemperature` (cran de l'application 37 °C +
+     * cran du fil 40 °C), comme sur l'écran Manuel, au lieu de retomber à 37 °C.
+     */
+    @Test fun fortyDegreesReachTheSmartBoardAsFortyDegrees() {
+        val x = SmartEngineBench()
+        val p = CookPlan("manuel", "Mode manuel · 40", listOf(CookStep("Tiédir.", manual(30, 1, 40), null, Stop.AUTO, false, 0)), false, 0)
+        assertNull(x.e.start(p, false))
+        assertTrue(x.until(15_000) { x.specs.isNotEmpty() })
+        val set = x.specs.first().phases.first().setting
+        assertEquals(40, app.toque.core.protocol.Smart.TEMPERATURE_LEVELS[set.smartTemperatureLevel!!])
+        assertEquals(app.toque.core.protocol.Mcc.levelForCelsius(37), set.temperatureLevel)
+        // Le Connect, lui, n'a pas de cran 40 : la règle d'avant (cran du dessous) reste la sienne.
+        assertNull(manual(30, 1, 40).toJob("t")!!.phases.first().setting.smartTemperatureLevel)
+    }
+
+    /** Relecture du 29/12 : le pas-à-pas de l'écran du robot affiche le degré que la base exécutera. */
+    @Test fun theBoardCelsiusIsTheOneTheBoardWillRun() {
+        val smart = app.toque.core.protocol.SmartCodec()
+        assertEquals(40, manual(30, 1, 40).boardCelsius(smart))
+        assertEquals(37, manual(30, 1, 40).boardCelsius(app.toque.core.protocol.ConnectCodec))
+        assertEquals(100, manual(30, 1, 100).boardCelsius(smart))
+        assertEquals(0, manual(30, 1, 0).boardCelsius(smart))
+        // et le travail du pas-à-pas, construit avec la base, part bien à 40 °C
+        val set = manual(30, 1, 40).toJob("t", codec = smart)!!.phases.first().setting
+        assertEquals(40, app.toque.core.protocol.Smart.TEMPERATURE_LEVELS[set.smartTemperatureLevel!!])
+    }
+
+    /** L'accord du lancement ne vaut que pour les étapes que l'analyse a marquées chaudes. */
+    @Test fun theLaunchConsentCoversOnlyTheStepsMarkedHot() {
+        val x = SmartEngineBench()
+        val p = CookPlan("n1c", "Mixer puis mixer chaud", listOf(
+            CookStep("Mixer.", manual(3, 5), null, Stop.AUTO, false, 0),
+            CookStep("Mixer chaud.", manual(3, 6), null, Stop.AUTO, true, 0),
+            CookStep("Servir.", null, null, Stop.END, false, 0),
+        ), true, 0)
+        assertNull(x.e.start(p, true))
+        assertTrue(x.until(15_000) { x.e.phase == CookEngine.PAUSED })
+        assertEquals("étape non marquée : l'accord du lancement ne la couvre pas", 0, x.view()["step"])
+        assertNull(x.e.control("resume"))
+        assertTrue(x.until(30_000) { x.specs.lastOrNull()?.label?.endsWith("étape 2") == true && x.e.phase == CookEngine.COOKING })
+        assertTrue("étape marquée : couverte par l'accord du lancement", x.specs.last().hotBlendConfirmed)
+    }
+
+    /**
+     * **COOK-N2 : sur le Smart, le refus Turbo du moteur de recettes cite un minorant** et dit quoi faire :
+     * la carte écrête sa publication à la consigne et garde la valeur jusqu'au retrait du bol.
+     */
+    @Test fun smartATurboRefusalQuotesALowerBoundAndSaysWhatToDo() {
+        val x = SmartEngineBench()
+        x.b.alter = { it[20] = 0; it[21] = 62 }
+        x.run(1_000)
+        val p = CookPlan("t", "Turbo", listOf(CookStep("Turbo.", StepMachine(StepProgram.TURBO, seconds = 2, pulses = 2), null, Stop.AUTO, false, 0)), false, 0)
+        assertNull(x.e.start(p, false))
+        assertTrue(x.until(10_000) { x.e.phase == CookEngine.PAUSED })
+        val m = x.view()["message"].toString()
+        assertTrue(m, m.startsWith("Turbo refusé"))
+        assertTrue(m, m.contains("au moins 62"))
+        assertTrue(m, m.contains("Vide le bol"))
+        assertTrue(x.turboConsents.isEmpty())
+    }
+
+    /** Sur le Connect, la mesure se cite telle quelle. */
+    @Test fun theConnectTurboRefusalQuotesTheMeasurementAsIs() {
+        val x = EngineBench()
+        heat(x)
+        val p = CookPlan("t", "Turbo", listOf(CookStep("Turbo.", StepMachine(StepProgram.TURBO, seconds = 2, pulses = 2), null, Stop.AUTO, false, 0)), false, 0)
+        assertNull(x.e.start(p, false))
+        assertTrue(x.until(10_000) { x.e.phase == CookEngine.PAUSED })
+        val m = x.view()["message"].toString()
+        assertTrue(m, m.startsWith("Turbo refusé"))
+        assertFalse(m, m.contains("au moins"))
+    }
+
+    /**
+     * **COOK-M1 : couvercle ouvert pendant le décompte d'une étape enchaînée, la reprise est retenue** :
+     * le moteur ne repart pas tout seul 5 s après la fermeture, il attend Reprendre.
+     */
+    @Test fun aLidOpenedDuringTheCountdownHoldsTheChainedStep() {
+        val x = EngineBench()
+        assertNull(x.e.start(StepAnalysis.plan(pancake), hotBlendOk = false))
+        assertNull(x.e.control("added"))
+        assertEquals(CookEngine.COUNTDOWN, x.e.phase)
+        x.lid(true)
+        assertEquals(CookEngine.PAUSED, x.e.phase)
+        assertTrue(x.view()["message"].toString(), x.view()["message"].toString().contains("Reprendre"))
+        x.lid(false)
+        x.run(10_000)
+        assertEquals("rien ne repart sans Reprendre", CookEngine.PAUSED, x.e.phase)
+        assertTrue(x.specs.isEmpty())
+        assertNull(x.e.control("resume"))
+        assertTrue(x.until(3_000) { x.e.phase == CookEngine.COOKING })
+    }
+
+    /**
+     * Relecture du 29/12 (MAC-B2) : un Stop sur le robot pendant « Arrêt du moteur… » termine l'étape, mais
+     * n'enchaîne jamais la suivante — rien ne repart sans Reprendre.
+     */
+    @Test fun aStopDuringTheFinalStopNeverChainsTheNextStep() {
+        val x = EngineBench()
+        assertNull(x.e.start(StepAnalysis.plan(pancake), hotBlendOk = false))
+        x.lid(true); x.pour(200); x.lid(false)
+        assertTrue(x.until(30_000) { x.e.phase == "add" && x.view()["step"] == 2 })
+        x.run(9_000)
+        x.b.board.contentWeightG += 100; x.run(2_500)
+        x.lid(true); x.lid(false)
+        assertTrue(x.until(8_000) { x.b.snap.state == JobState.RUNNING })
+        val launched = x.specs.size
+        assertTrue(x.until(15_000) { x.b.snap.state == JobState.STOPPING })
+        x.b.c.stop()
+        x.run(5_000)
+        assertEquals("aucune étape lancée après un Stop", launched, x.specs.size)
+        assertEquals(CookEngine.PAUSED, x.e.phase)
+        assertFalse(x.b.snap.motorOn)
+        assertTrue(x.view()["message"].toString(), x.view()["message"].toString().contains("Reprendre"))
+        // Reprendre lance l'étape suivante, depuis son début
+        assertNull(x.e.control("resume"))
+        assertTrue(x.until(3_000) { x.specs.size == launched + 1 })
+    }
+
+    /** COOK-B16 : une réponse au démarrage qui n'arrive jamais met l'étape en pause, et coupe ce qui a pu partir. */
+    @Test fun aStartWithoutAnswerPausesTheStep() {
+        val ops = ArrayList<String>()
+        val e = CookEngine(object : CookDriver {
+            override fun start(spec: JobSpec, done: (Verdict) -> Unit) { ops += "start" }
+            override fun stop() { ops += "stop" }
+            override fun turboDown(accessory: Accessory, confirmedHot: Boolean, done: (Verdict) -> Unit) {}
+            override fun turboUp() {}
+        })
+        val s = Snapshot(link = LinkState.READY, hasSample = true, bowlDetected = true)
+        e.tick(1_000, s)
+        assertNull(e.start(single(manual(30, 2)), false))
+        var t = 1_000L
+        repeat(170) { t += 100; e.tick(t, s) }
+        assertEquals(CookEngine.PAUSED, e.phase)
+        assertTrue(e.view()!!["message"].toString(), e.view()!!["message"].toString().contains("répondu"))
+        assertEquals(listOf("start", "stop"), ops)
+    }
+
+    /** COOK-B15 : une reprise à une étape qui n'existe plus est refusée, au lieu de repartir du début. */
+    @Test fun aResumeAtAMissingStepIsRefused() {
+        val x = EngineBench()
+        val plan = StepAnalysis.plan(pancake)
+        assertNotNull(x.e.start(plan, hotBlendOk = false, at = plan.steps.size, remainingMs = 0))
+        assertFalse(x.e.active)
+    }
+
+    /** COOK-B13 : un Turbo repris après une mise de côté ne refait que les coups qui restaient. */
+    @Test fun aParkedTurboResumesWithTheRemainingPresses() {
+        val x = EngineBench()
+        val plan = CookPlan("turbo3", "Turbo", listOf(
+            CookStep("Turbo 3 coups.", StepMachine(StepProgram.TURBO, seconds = 3, pulses = 3), null, Stop.AUTO, false, 0),
+            CookStep("Servir.", null, null, Stop.END, false, 0),
+        ), false, 0)
+        assertNull(x.e.start(plan, false))
+        assertTrue(x.until(15_000) { x.presses == 1 && !x.b.snap.turboActive })
+        val p = x.e.park()!!
+        x.run(3_000)
+        assertNull(x.e.start(plan, false, at = p.step, remainingMs = p.remainingMs))
+        assertNull(x.e.control("resume"))
+        assertTrue(x.until(20_000) { x.e.phase == CookEngine.DONE })
+        assertEquals("3 coups en tout, pas 1 + 3", 3, x.presses)
+    }
+
+    /**
+     * Pétrir dans une recette, sur un bol présumé chaud : Reprendre doit **porter** l'accord jusqu'au
+     * contrôleur. `StepMachine.toJob` le laissait tomber pour Pétrir : la pause revenait à chaque Reprendre.
+     */
+    @Test fun smartAKneadStepCarriesItsConsent() {
+        val x = SmartEngineBench()
+        assertNull(x.e.start(single(StepMachine(StepProgram.KNEAD, seconds = 20)), false))
+        assertTrue(x.until(15_000) { x.e.phase == CookEngine.PAUSED })
+        assertEquals(CookEngine.HOT_MESSAGE, x.view()["message"])
+        assertNull(x.e.control("resume"))
+        assertTrue(x.specs.last().hotBlendConfirmed)
+        assertTrue(x.until(5_000) { x.b.c.snapshot().jobState == "RUNNING" })
     }
 }

@@ -186,6 +186,12 @@ class Pairing(
         return e
     }
 
+    /**
+     * Nom à afficher pour l'appareil appairé qui envoie cet en-tête, ou `null` s'il ne l'est pas : la
+     * fenêtre de confirmation sur le robot doit pouvoir dire **qui** demande la mise à jour.
+     */
+    fun deviceOf(header: String): String? = entryOf(header)?.let { displayName(it.name) }
+
     @Synchronized
     fun devices(): List<Device> {
         val now = clock()

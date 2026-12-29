@@ -12,6 +12,26 @@ import java.io.IOException
 
 class MccProtocolException(message: String) : IOException(message)
 
+private val HEX_DIGITS = "0123456789ABCDEF".toCharArray()
+
+/** Trame en hexadécimal lisible. Indépendant du protocole : vaut pour le Connect comme pour le Smart. */
+fun hex(bytes: ByteArray): String {
+    val sb = StringBuilder(bytes.size * 3)
+    for ((i, b) in bytes.withIndex()) {
+        if (i > 0) sb.append(' ')
+        val v = b.toInt() and 0xFF
+        sb.append(HEX_DIGITS[v shr 4]).append(HEX_DIGITS[v and 0xF])
+    }
+    return sb.toString()
+}
+
+/** Inverse de [hex] : accepte les espaces, refuse un nombre impair de chiffres. */
+fun parseHex(text: String): ByteArray {
+    val compact = text.filter { !it.isWhitespace() }
+    require(compact.isNotEmpty() && compact.length % 2 == 0) { "hex invalide" }
+    return ByteArray(compact.length / 2) { compact.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
+}
+
 /** Sens de rotation. Sur le fil (octet 11 TX) : 0 = horaire, 1 = antihoraire (inverse). */
 enum class Direction(val androidValue: Int) {
     COUNTER_CLOCKWISE(0),
@@ -31,45 +51,69 @@ enum class Operation(val wire: Int) {
     TURBO(0xC6);
 }
 
-/** Une trame d'état reçue de la base (27 octets), décodée sans interprétation supplémentaire. */
+/**
+ * Une trame d'état reçue de la base, décodée sans interprétation supplémentaire.
+ *
+ * Les champs propres au Connect (`targetRpm`, `actualRpm`, `scaleStateRaw`, `calibrationStep`,
+ * `extendedState`, `unknownByte24`, `motorHeaterState`, `scaleStable`, `androidErrorCode`) restent
+ * présents, avec une valeur par défaut neutre : une base qui ne les donne pas (le Smart) les laisse
+ * à zéro au lieu de les énumérer. `scaleStable` reste à faux, la valeur prudente.
+ */
 class Telemetry(
     val raw: ByteArray,
     val status: Int,
-    val motorHeaterState: Int,
     val motorOn: Boolean,
     val heaterOn: Boolean,
-    val scaleStable: Boolean,
     val direction: Direction,
     val errorDetected: Boolean,
     val errorCode: Int,
-    val androidErrorCode: Int,
     val aboveTargetTemperature: Boolean,
     val bowlNtcDetected: Boolean,
     val lidOpen: Boolean,
-    val extendedState: Int,
     val targetSpeedLevel: Int,
-    val targetRpm: Int,
-    val actualRpm: Int,
     val targetTemperatureLevel: Int,
     val targetTemperature: Int,
     val actualTemperature: Int,
     val weight: Int,
     val firmwareVersion: Int,
-    val scaleStateRaw: Int,
     val scaleState: String,
-    val calibrationStep: Int,
-    val unknownByte24: Int,
     val warnings: List<String>,
+    // --- propres au Connect, neutres ailleurs ---
+    val motorHeaterState: Int = 0,
+    val scaleStable: Boolean = false,
+    val androidErrorCode: Int = 0,
+    val extendedState: Int = 0,
+    val targetRpm: Int = 0,
+    val actualRpm: Int = 0,
+    val scaleStateRaw: Int = 0,
+    val calibrationStep: Int = 0,
+    val unknownByte24: Int = 0,
+    /**
+     * Vitesse annoncée par la base, distincte du régime mesuré, ou -1 si la base n'en annonce pas.
+     * Le Connect ne la donne pas (le niveau se déduit de [actualRpm]) ; le Smart ne mesure aucun
+     * régime et ne donne que celle-ci.
+     */
+    val reportedSpeedLevel: Int = -1,
 ) {
     val targetSpeedLevelSigned: Int get() = if (targetSpeedLevel < 128) targetSpeedLevel else targetSpeedLevel - 256
     val targetTemperatureLevelSigned: Int get() = if (targetTemperatureLevel < 128) targetTemperatureLevel else targetTemperatureLevel - 256
     val unknownByte24Signed: Int get() = if (unknownByte24 < 128) unknownByte24 else unknownByte24 - 256
     val androidScaleState: String get() = if (scaleState == "not_available") "overload" else scaleState
-    val actualSpeedLevel: Int get() = Mcc.actualSpeedLevel(actualRpm)
+    /** Niveau de vitesse réel : celui annoncé par la base s'il existe, sinon déduit du régime mesuré. */
+    val actualSpeedLevel: Int get() = if (reportedSpeedLevel >= 0) reportedSpeedLevel else Mcc.actualSpeedLevel(actualRpm)
 
-    /** Moteur réellement à l'arrêt selon cet échantillon (bit moteur ET régime mesuré nul). */
-    val motorStopped: Boolean get() = !motorOn && actualRpm == 0
-    val hex: String get() = Mcc.hex(raw)
+    /**
+     * Moteur à l'arrêt selon cet échantillon : bit moteur éteint ET vitesse nulle.
+     *
+     * La vitesse se lit sur [actualRpm] quand la base mesure un régime (le Connect) et sur
+     * [reportedSpeedLevel] quand elle n'en mesure aucun (le Smart) : sans cela, `actualRpm` y vaut
+     * toujours 0 et la moitié de la garde ne vérifierait rien. Même ainsi, la valeur du Smart n'est
+     * que la vitesse *commandée* réémise : elle ne prouve pas que la lame ne tourne plus, d'où le
+     * délai de [BoardCodec.stopSettleMs] exigé en plus par le contrôleur.
+     */
+    val motorStopped: Boolean
+        get() = !motorOn && if (reportedSpeedLevel >= 0) reportedSpeedLevel == 0 else actualRpm == 0
+    val hex: String get() = app.toque.core.protocol.hex(raw)
 
     /**
      * Bol en place. Le bit 0x40 vaut 1 quand le bol est RETIRÉ : relevé sur le vrai robot le 24/11/2026 (firmware 4923),
@@ -108,23 +152,9 @@ object Mcc {
         return total
     }
 
-    fun hex(bytes: ByteArray): String {
-        val sb = StringBuilder(bytes.size * 3)
-        for ((i, b) in bytes.withIndex()) {
-            if (i > 0) sb.append(' ')
-            val v = b.toInt() and 0xFF
-            sb.append(HEX[v shr 4]).append(HEX[v and 0xF])
-        }
-        return sb.toString()
-    }
+    fun hex(bytes: ByteArray): String = app.toque.core.protocol.hex(bytes)
 
-    private val HEX = "0123456789ABCDEF".toCharArray()
-
-    fun parseHex(text: String): ByteArray {
-        val compact = text.filter { !it.isWhitespace() }
-        require(compact.isNotEmpty() && compact.length % 2 == 0) { "hex invalide" }
-        return ByteArray(compact.length / 2) { compact.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
-    }
+    fun parseHex(text: String): ByteArray = app.toque.core.protocol.parseHex(text)
 
     /** Encode une trame de commande. Refuse les valeurs hors plage au lieu de les remplacer. */
     fun encodeTx(
@@ -239,14 +269,33 @@ object Mcc {
 
 /**
  * Découpage robuste d'un flux d'octets : réassemble les trames fragmentées, accepte les
- * trames collées et se resynchronise après des octets corrompus. Garde au plus 26 octets.
+ * trames collées et se resynchronise après des octets corrompus. Garde au plus [frameSize] - 1 octets.
+ *
+ * Indépendant du protocole : [header] donne les premiers octets attendus (début, puis longueur ou type),
+ * qui permettent d'écarter une fausse trame sans attendre sa fin ; [validator] juge la trame complète
+ * (somme de contrôle comprise) et lève [MccProtocolException] pour la refuser.
  */
-class MccStreamParser(private val expectedSize: Int = Mcc.RX_SIZE) {
-    init {
+class MccStreamParser(
+    private val frameSize: Int,
+    header: IntArray,
+    private val validator: (ByteArray) -> Unit,
+) {
+    /** Trames du Connect : réponses de la base (27 octets) par défaut, ou commandes (15 octets). */
+    constructor(expectedSize: Int = Mcc.RX_SIZE) : this(
+        expectedSize,
+        intArrayOf(0x55, expectedSize, if (expectedSize == Mcc.TX_SIZE) 0xA1 else 0xB1),
+        { Mcc.validate(it, expectedSize) },
+    ) {
         require(expectedSize == Mcc.TX_SIZE || expectedSize == Mcc.RX_SIZE)
     }
 
-    private val buffer = ByteArray(expectedSize)
+    private val header = header.copyOf()
+
+    init {
+        require(header.size in 1..frameSize)
+    }
+
+    private val buffer = ByteArray(frameSize)
     private var count = 0
     var discardedBytes = 0L
         private set
@@ -265,19 +314,20 @@ class MccStreamParser(private val expectedSize: Int = Mcc.RX_SIZE) {
     }
 
     fun feed(data: ByteArray, length: Int = data.size, out: MutableList<ByteArray> = ArrayList(2)): MutableList<ByteArray> {
-        val kind = if (expectedSize == Mcc.TX_SIZE) 0xA1 else 0xB1
         for (i in 0 until length) {
             buffer[count++] = data[i]
             while (count > 0) {
-                if ((buffer[0].toInt() and 0xFF) != 0x55) { dropFirst(); continue }
-                if (count < 2) break
-                if ((buffer[1].toInt() and 0xFF) != expectedSize) { invalidFrames++; dropFirst(); continue }
-                if (count < 3) break
-                if ((buffer[2].toInt() and 0xFF) != kind) { invalidFrames++; dropFirst(); continue }
-                if (count < expectedSize) break
-                val candidate = buffer.copyOf(expectedSize)
+                val wrong = firstWrongHeaderByte()
+                // Un octet de début absent n'est que du bruit ; la suite de l'en-tête fausse est une trame invalide.
+                if (wrong >= 0) {
+                    if (wrong > 0) invalidFrames++
+                    dropFirst()
+                    continue
+                }
+                if (count < frameSize) break
+                val candidate = buffer.copyOf(frameSize)
                 try {
-                    Mcc.validate(candidate, expectedSize)
+                    validator(candidate)
                 } catch (e: MccProtocolException) {
                     invalidFrames++
                     dropFirst()
@@ -288,5 +338,11 @@ class MccStreamParser(private val expectedSize: Int = Mcc.RX_SIZE) {
             }
         }
         return out
+    }
+
+    /** Position du premier octet reçu qui contredit l'en-tête attendu, ou -1. */
+    private fun firstWrongHeaderByte(): Int {
+        for (k in 0 until minOf(count, header.size)) if ((buffer[k].toInt() and 0xFF) != header[k]) return k
+        return -1
     }
 }

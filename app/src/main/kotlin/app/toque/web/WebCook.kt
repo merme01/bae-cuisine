@@ -36,8 +36,8 @@ class WebCook(private val app: ToqueApp, publish: (String) -> Unit) {
             main.post { app.machine.start(spec) { v -> done(v) } }
         }
         override fun stop() { main.post { app.machine.stop() } }
-        override fun turboDown(accessory: Accessory, done: (Verdict) -> Unit) {
-            main.post { app.machine.turboDown(accessory) { v -> done(v) } }
+        override fun turboDown(accessory: Accessory, confirmedHot: Boolean, done: (Verdict) -> Unit) {
+            main.post { app.machine.turboDown(accessory, confirmedHot) { v -> done(v) } }
         }
         override fun turboUp() { main.post { app.machine.turboUp() } }
         override fun journal(level: Char, tag: String, msg: String) {
@@ -45,7 +45,7 @@ class WebCook(private val app: ToqueApp, publish: (String) -> Unit) {
         }
     }
 
-    val engine = CookEngine(driver, requireBowl = app.prefs.requireBowl)
+    val engine = CookEngine(driver, requireBowl = app.prefs.requireBowl, codec = { app.codec })
 
     private val recipes = object : RecipeStore {
         override fun get(id: String): Recipe? = if (id.isEmpty() || id.length > 200) null else app.recipes.get(id)

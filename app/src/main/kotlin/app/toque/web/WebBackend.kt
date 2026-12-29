@@ -70,7 +70,30 @@ object StateJson {
         return linkedMapOf(
             "link" to if (s.link == LinkState.READY) "ok" else s.link.name.lowercase(),
             "ready" to (s.ready && !s.busy && !cooking && bowl),
-            "lidOpen" to s.lidOpen, "bowl" to bowl, "weightG" to s.weightG, "tempC" to s.actualTempC,
+            "lidOpen" to s.lidOpen, "bowl" to bowl,
+            // Rien de faux dans une jauge en direct : la page affiche « — » plutôt qu'un chiffre quand
+            // la mesure n'en est pas une.
+            // - weightKnown : faux quand la référence de bol vide manque (balance brute) ;
+            // - tempKnown : faux quand la base ne mesure pas la température de façon exploitable et
+            //   annonce 0 °C — le Smart le fait bol bouillant compris. Une lecture positive, elle,
+            //   reste vraie (la base sous-estime, elle ne surestime pas) et continue d'être affichée ;
+            // - contentMayBeHot : ce qu'on sait à la place d'une mesure, pour ne pas laisser un vide.
+            "weightG" to s.weightG, "weightKnown" to s.weightKnown, "tempC" to s.actualTempC,
+            "tempKnown" to s.tempReadable,
+            "contentMayBeHot" to s.contentMayBeHot,
+            // Le verdict « contenu à traiter comme chaud » du contrôleur, publié tel quel : la page le
+            // **consulte** pour proposer la confirmation du mixage chaud et pour refuser le Turbo, au lieu
+            // de le redériver d'un `tempC >= 60` qu'une base annonçant 0 °C hors chauffe rend toujours faux
+            // — elle donnait alors un refus sans aucun moyen de confirmer. Ce champ et [contentMayBeHot]
+            // disent deux choses différentes : celui-ci est la question de sûreté (mesuré chaud OU présumé),
+            // l'autre dit seulement s'il n'y a pas de mesure derrière.
+            "hot" to s.hot,
+            // Les deux pesées existent-elles : la page s'en sert pour savoir si la balance a de quoi
+            // annoncer un poids. Elle n'avertit plus que le « 0 » les détruirait — il ne les touche plus.
+            "emptyBowlRefsMeasured" to s.emptyBowlRefsMeasured,
+            // Et quand elles manquent, la page explique le « — » de la balance au lieu de le laisser
+            // passer pour une panne — ce que le propriétaire a cru. L'écran du robot le dit déjà.
+            "emptyBowlRefsMissing" to s.emptyBowlRefsMissing,
             "speed" to s.speedLevel, "reverse" to (s.busy && s.jobReverse), "tareG" to 0, "message" to message,
         )
     }

@@ -20,17 +20,20 @@ import app.toque.core.i18n.tr
 import app.toque.core.i18n.trKey
 import app.toque.core.machine.IdleColor
 import app.toque.core.machine.RingTheme
+import app.toque.core.machine.HomeApp
 import app.toque.core.machine.RootShell
 import app.toque.core.machine.Snapshot
 import app.toque.core.time.ZoneLookup
 import app.toque.recipes.LidlSync
 import app.toque.recipes.OnlineSync
+import app.toque.ui.HomeScreenSetting
 import app.toque.ui.Icon
 import app.toque.ui.MainActivity
 import app.toque.ui.Screen
 import app.toque.ui.Ui
 import app.toque.web.WebControl
 import app.toque.core.update.Release
+import app.toque.machine.MachineClient
 import app.toque.update.Updater
 
 class SettingsScreen(a: MainActivity) : Screen(a) {
@@ -231,6 +234,8 @@ class SettingsScreen(a: MainActivity) : Screen(a) {
         note(vendor, tr("Temporaire : un bouton « Retour à Bae Cuisine » reste affiché par-dessus. Le reste du temps, Bae referme l'appli d'origine, qui ralentit le robot."))
         vendor.addView(link(tr("Revenir définitivement à l'appli d'origine")) { restoreVendor() }, Ui.lp(t = 26))
 
+        startupSection()
+
         soundSection()
         foodSection()
         alertSection()
@@ -254,7 +259,8 @@ class SettingsScreen(a: MainActivity) : Screen(a) {
         return body
     }
 
-    private class Cat(val title: String, val icon: Icon.Kind, val pages: List<Page>, val go: (() -> Screen)? = null)
+    /** [act] : la ligne fait directement quelque chose au lieu d'ouvrir une rubrique (accès en deux gestes). */
+    private class Cat(val title: String, val icon: Icon.Kind, val pages: List<Page>, val go: (() -> Screen)? = null, val act: (() -> Unit)? = null)
 
     private val cats = ArrayList<Cat>()
 
@@ -268,6 +274,10 @@ class SettingsScreen(a: MainActivity) : Screen(a) {
         cats += Cat(tr("Recettes"), Icon.Kind.DOWNLOAD, p(tr("Recettes Lidl")))
         cats += Cat(tr("Mises à jour"), Icon.Kind.SYNC, p(tr("Mises à jour")))
         cats += Cat(tr("Mon activité"), Icon.Kind.CALENDAR, emptyList()) { ActivityScreen(a) }
+        // Accès à Android en deux gestes : Réglages, puis cette ligne. Elle passe par
+        // openAndroidSettings, qui refuse d'ouvrir sans le bouton « Retour à Bae Cuisine » : ce
+        // raccourci ne peut donc pas devenir lui-même une façon de rester bloqué hors de Bae.
+        cats += Cat(tr("Android"), Icon.Kind.SETTINGS, emptyList(), act = { a.openAndroidSettings() })
         val used = cats.flatMap { it.pages }.toSet()
         cats += Cat(tr("Avancé"), Icon.Kind.WRENCH, pages.filter { it !in used }.sortedBy { if (it.title == tr("Appli d'origine")) 0 else 1 })
     }
@@ -282,7 +292,16 @@ class SettingsScreen(a: MainActivity) : Screen(a) {
             row.addView(Icon(c, p.icon, if (on) Ui.ACCENT else Ui.TEXT2), LinearLayout.LayoutParams(Ui.u(25), Ui.u(25)).apply { rightMargin = Ui.u(14) })
             row.addView(Ui.ellipsize(Ui.text(c, p.title, 19f, if (on) Ui.ACCENT else Ui.TEXT, Ui.MEDIUM)), LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
             row.isClickable = true
-            row.setOnClickListener { val g = cats[k].go; if (g != null) a.push(g()) else open(k) }
+            row.setOnClickListener {
+                val cat = cats[k]
+                val act = cat.act
+                val g = cat.go
+                when {
+                    act != null -> act()
+                    g != null -> a.push(g())
+                    else -> open(k)
+                }
+            }
             menu.addView(row, LinearLayout.LayoutParams(Ui.MATCH, Ui.u(62)).apply { bottomMargin = Ui.u(6) })
         }
         val cat = cats[which]
@@ -355,6 +374,87 @@ class SettingsScreen(a: MainActivity) : Screen(a) {
         row.addView(Ui.button(c, "", Ui.Style.SECONDARY, Icon.Kind.PLUS, height = 50) { go(1) }, Ui.lp(Ui.u(64), Ui.WRAP))
         app.toque.ui.KnobNav.adjustable(row) { d -> go(d) }
         parent.addView(row, Ui.lp(Ui.MATCH, Ui.WRAP, t = 14))
+    }
+
+    private lateinit var startupText: TextView
+    private lateinit var startupActions: LinearLayout
+
+    /**
+     * Démarrage du robot : quelle application s'ouvre quand on l'allume.
+     *
+     * Le réglage est **ici**, dans une Bae qui tourne, et non dans le script d'installation : le
+     * robot n'a aucun bouton matériel, et une appli d'accueil qui ne démarre pas laisse un écran
+     * dont on ne sort plus. On ne désigne Bae qu'une fois qu'elle a démarré au moins une fois, sous
+     * les yeux de son propriétaire.
+     */
+    private fun startupSection() {
+        val s = section(menu, tr("Démarrage"), Icon.Kind.HOME)
+        startupText = Ui.text(c, "", 16f, Ui.TEXT2).apply { setLineSpacing(0f, 1.15f) }
+        s.addView(startupText)
+        // Deux actions explicites plutôt qu'un interrupteur : l'accueil courant n'est connu qu'après
+        // une lecture en root, et un interrupteur affiché avant la réponse montrerait un état faux.
+        // Boutons cachés tant que l'accueil n'a pas pu être lu : sur un robot dont l'Android ne sait pas
+        // désigner d'appli d'accueil (le Connect, Android 6, n'a pas `cmd package set-home-activity`),
+        // ils ne peuvent que répondre « l'écran d'accueil n'a pas changé » à chaque appui. Un bouton qui
+        // ne peut pas marcher ne doit pas être proposé. Ils réapparaissent dès que l'accueil est lu.
+        startupActions = Ui.vertical(c)
+        startupActions.addView(Ui.button(c, tr("Ouvrir Bae Cuisine au démarrage du robot"), Ui.Style.PRIMARY, Icon.Kind.HOME, height = 58) { setHome(true) },
+            Ui.lp(Ui.MATCH, Ui.WRAP, t = 14))
+        startupActions.addView(link(tr("Démarrer sur l'appli de cuisson d'origine")) { setHome(false) }, Ui.lp(t = 6))
+        startupActions.visibility = View.GONE
+        s.addView(startupActions, Ui.lp(Ui.MATCH, Ui.WRAP))
+        note(s, tr("Sans ce réglage, le robot démarre sur l'appli de cuisson d'origine ; Bae Cuisine passe devant quelques secondes plus tard."))
+        note(s, tr("Si, deux minutes après un démarrage, Bae Cuisine n'avait ni laissé son témoin ni été l'application à l'écran, le robot rend tout seul l'accueil à l'appli d'origine."))
+        note(s, tr("Accueil, Retour et Récents viennent de la barre de navigation flottante installée sur le robot (nu.nav.bar) : ce robot n'a aucun bouton."))
+        // Le propriétaire doit savoir ce que ce réglage allume d'autre, sur l'écran où il appuie,
+        // pas seulement dans la documentation.
+        note(s, tr("À savoir : tant que Bae Cuisine est l'écran d'accueil, le robot rouvre l'accès ADB par Wi-Fi (port 5555) à chaque démarrage — c'est le chemin de secours depuis un PC. Le filet reste en place même après s'être déclenché ; « Démarrer sur l'appli de cuisson d'origine » le retire."))
+        renderStartup()
+        refreshHome()
+    }
+
+    private var home = HomeApp.Home.UNKNOWN
+
+    private fun renderStartup() {
+        startupActions.visibility = if (home == HomeApp.Home.UNKNOWN) View.GONE else View.VISIBLE
+        startupText.text = when (home) {
+            HomeApp.Home.BAE -> tr("Le robot démarre sur Bae Cuisine.")
+            HomeApp.Home.STOCK -> tr("Le robot démarre sur l'appli de cuisson d'origine (%s).", a.prefs.vendorPackage)
+            HomeApp.Home.CHOOSER -> tr("Au démarrage, le robot demande quelle application d'accueil utiliser. Choisissez ci-dessous pour ne plus avoir la question.")
+            HomeApp.Home.OTHER -> tr("Le robot démarre sur une autre application.")
+            // Ni « inconnu » tout court, ni un bouton qui échouera : sur l'Android 6 du Connect la commande
+            // qui désigne l'accueil n'existe pas, et le robot démarre de toute façon sur l'appli d'origine,
+            // Bae passant devant quelques secondes plus tard (Prefs.bootLaunch).
+            HomeApp.Home.UNKNOWN -> tr("Ce robot ne permet pas de choisir son application de démarrage (Android ne répond pas, ou la commande n'existe pas sur cette version). Il démarre sur l'appli de cuisson d'origine et Bae Cuisine passe devant quelques secondes plus tard.")
+        }
+    }
+
+    /** Lecture de l'accueil courant hors du fil d'interface (elle passe par `su`). */
+    private fun refreshHome() {
+        Thread {
+            val h = HomeScreenSetting.current(a.prefs)
+            view.post { home = h; renderStartup() }
+        }.start()
+    }
+
+    private fun setHome(on: Boolean) {
+        a.toast(tr("Enregistrement…"))
+        Thread {
+            val problem = HomeScreenSetting.set(a, a.prefs, on)
+            val h = HomeScreenSetting.current(a.prefs)
+            view.post {
+                home = h
+                renderStartup()
+                // bootLaunch n'est JAMAIS coupé ici : « démarrer sur l'appli d'origine » ne doit pas
+                // priver le robot de son seul chemin vers Bae (pas de bouton, récents vide après un
+                // démarrage). Le couper est la sémantique de « revenir définitivement à l'appli
+                // d'origine », qui, elle, passe par une confirmation.
+                if (problem == null && on) a.prefs.bootLaunch = true
+                if (problem != null) a.toast(problem, Ui.WARN)
+                else if (on) a.toast(tr("Le robot démarrera sur Bae Cuisine."), Ui.OK)
+                else a.toast(tr("Le robot démarrera sur l'appli d'origine."), Ui.OK)
+            }
+        }.start()
     }
 
     private fun note(parent: LinearLayout, text: String) = parent.addView(Ui.text(c, text, 16f, Ui.TEXT2).apply { setLineSpacing(0f, 1.2f) }, Ui.lp(t = 6))
@@ -859,7 +959,8 @@ class SettingsScreen(a: MainActivity) : Screen(a) {
             tr("Installer"), tr("Plus tard"), icon = Icon.Kind.SYNC,
         ) {
             a.machine.suspendPort { v ->
-                if (!v.ok) { a.refusal(v); return@suspendPort }
+                // délai dépassé : la suspension peut encore arriver plus tard au service ; on la défait aussitôt
+                if (!v.ok) { if (v.has(MachineClient.TIMEOUT)) a.machine.resumePort(); a.refusal(v); return@suspendPort }
                 upd = Upd.DOWNLOADING
                 updPercent = 0
                 renderUpdate()
@@ -869,7 +970,7 @@ class SettingsScreen(a: MainActivity) : Screen(a) {
                         view.post { upd = Upd.INSTALLING; renderUpdate() }
                         updater.install(file)
                     } catch (e: Updater.Failure) {
-                        view.post { updateFailed(e.message ?: tr("Erreur")) }
+                        view.post { updateFailed(e.message ?: tr("Erreur"), e.keepPortSuspended) }
                     } catch (e: Exception) {
                         a.app.log.crash("maj", e)
                         view.post { updateFailed(tr("Erreur inattendue : %s", e.message)) }
@@ -879,8 +980,9 @@ class SettingsScreen(a: MainActivity) : Screen(a) {
         }
     }
 
-    private fun updateFailed(message: String) {
-        a.machine.resumePort()
+    /** [keepPortSuspended] : pm tourne peut-être encore (Updater.Failure) ; le moteur reste suspendu jusqu'au redémarrage. */
+    private fun updateFailed(message: String, keepPortSuspended: Boolean = false) {
+        if (!keepPortSuspended) a.machine.resumePort()
         upd = Upd.ERROR
         updMessage = message
         renderUpdate()

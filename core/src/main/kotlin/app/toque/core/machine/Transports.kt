@@ -29,6 +29,25 @@ interface Transport {
     fun close()
 }
 
+/** Le robot n'a pas été reconnu : on ne sait pas quel protocole parler à sa base. */
+class UnsupportedBoardException(message: String) : IOException(message)
+
+/**
+ * Tient lieu de liaison réelle quand [BoardModel.detect] n'a rien reconnu : aucun port n'est ouvert,
+ * rien n'est écrit, et [MachineLoop] en fait une alerte visible à l'écran.
+ */
+class UnknownBoardTransport(private val signals: String) : Transport {
+    override val name: String get() = tr("Base moteur")
+
+    override fun open(): Unit = throw UnsupportedBoardException(
+        tr("Modèle de robot non reconnu (%s) : le port série reste fermé, rien n'est envoyé à la base.", signals),
+    )
+
+    override fun write(frame: ByteArray): Unit = throw IOException(tr("port fermé"))
+    override fun read(buffer: ByteArray): Int = -1
+    override fun close() {}
+}
+
 /** Jumeau numérique du SDK (TCP, en général via `adb reverse tcp:8765 tcp:8765`). */
 class TcpTransport(private val host: String, private val port: Int) : Transport {
     override val name: String get() = tr("Jumeau numérique %s:%d", host, port)
@@ -66,8 +85,16 @@ class TcpTransport(private val host: String, private val port: Int) : Transport 
 }
 
 /**
- * Base moteur simulée pour le mode démo. Physique volontairement simple et SYNTHÉTIQUE :
- * elle sert à essayer l'interface, pas à valider un comportement réel.
+ * Base moteur **Connect** simulée pour le mode démo. Physique volontairement simple et
+ * SYNTHÉTIQUE : elle sert à essayer l'interface, pas à valider un comportement réel.
+ *
+ * Elle tient le rôle de la base, pas celui du pilote : elle lit les trames de commande et
+ * fabrique les trames d'état, c'est-à-dire l'exact inverse d'un [app.toque.core.protocol.BoardCodec].
+ * Elle s'appuie donc directement sur `Mcc`, le protocole qu'elle imite. Simuler une base Smart
+ * demanderait une autre classe, pas un codec.
+ *
+ * Le mode démo reste donc au protocole du Connect, **même sur un Smart** : avec le codec du Smart,
+ * ces trames d'état seraient toutes refusées (cf. [BoardModel.codecFor]).
  */
 class SimBoard(private val clock: Clock) {
     private val parser = MccStreamParser(Mcc.TX_SIZE)
@@ -87,7 +114,12 @@ class SimBoard(private val clock: Clock) {
     /** Vrai robot : bol froid = 0 °C envoyés par la base. */
     @Volatile var coldReadsZero = false
     @Volatile var contentWeightG = 0
+    /** Balance en défaut : la base annonce « surcharge » au lieu d'un poids exploitable (octet 22 = 4). */
+    @Volatile var scaleOverload = false
     @Volatile var silent = false
+    /** Essais de pannes : moteur qui ne ralentit plus, sonde qui renvoie une température imposée. */
+    @Volatile var stuckMotor = false
+    @Volatile var forcedTempC: Int? = null
 
     private val rpmForLevel = intArrayOf(0, 300, 800, 1200, 2400, 4800, 7800, 10800, 13800, 16800, 19500)
 
@@ -123,7 +155,7 @@ class SimBoard(private val clock: Clock) {
         val dt = ((now - lastMs).coerceIn(0, 1000)) / 1000.0
         lastMs = now
         val target = if (lidOpen || errorCode != 0 || op == Operation.STOP) 0.0 else rpmForLevel[speedLevel].toDouble()
-        rpm = if (rpm < target) minOf(target, rpm + 9000 * dt) else maxOf(target, rpm - 7000 * dt)
+        if (!stuckMotor) rpm = if (rpm < target) minOf(target, rpm + 9000 * dt) else maxOf(target, rpm - 7000 * dt)
         val goal = if (heating()) Mcc.celsiusForLevel(tempLevel).toDouble() else 22.0
         temp = if (temp < goal) minOf(goal, temp + 0.8 * dt) else maxOf(goal, temp - 0.08 * dt)
         val w = contentWeightG.toDouble()
@@ -152,10 +184,10 @@ class SimBoard(private val clock: Clock) {
         r[0] = 0x55; r[1] = 27; r[2] = 0xB1.toByte()
         r[3] = status.toByte(); r[4] = ext.toByte(); r[5] = errorCode.toByte(); r[6] = speedLevel.toByte()
         putWord(r, 7, rpmForLevel[speedLevel]); putWord(r, 9, rpm.toInt())
-        r[11] = tempLevel.toByte(); putWord(r, 12, Mcc.celsiusForLevel(tempLevel)); putWord(r, 14, if (bowlPresent && !coldReadsZero) temp.toInt() else 0)
+        r[11] = tempLevel.toByte(); putWord(r, 12, Mcc.celsiusForLevel(tempLevel)); putWord(r, 14, forcedTempC ?: if (bowlPresent && !coldReadsZero) temp.toInt() else 0)
         r[16] = (weight shr 24).toByte(); r[17] = (weight shr 16).toByte(); r[18] = (weight shr 8).toByte(); r[19] = weight.toByte()
         putWord(r, 20, 5016)
-        r[22] = 0x02; r[23] = 0; r[24] = 0
+        r[22] = (if (scaleOverload) 0x04 else 0x02).toByte(); r[23] = 0; r[24] = 0
         r[25] = Mcc.checksum(r, 25).toByte(); r[26] = 0xAA.toByte()
         return r
     }

@@ -82,7 +82,7 @@ class ManualScreen(a: MainActivity, preset: app.toque.core.recipes.StepMachine? 
         options.addView(accRow)
         options.addView(Ui.spacer(c, weight = 1f), LinearLayout.LayoutParams(0, 1, 1f))
         turbo = HoldButton(c, tr("Turbo"), onDown = {
-            a.machine.turboDown(accessory) { v -> if (!v.ok) a.refusal(v) }
+            a.turboPress(accessory)
         }, onUp = { a.machine.turboUp() })
         options.addView(turbo, Ui.lp(Ui.WRAP, Ui.u(64)))
         left.addView(options, Ui.lp(Ui.MATCH, Ui.WRAP, t = 20))
@@ -221,7 +221,7 @@ class ManualScreen(a: MainActivity, preset: app.toque.core.recipes.StepMachine? 
         accRow.removeAllViews()
         accRow.addView(Parts.segments(c, listOf(Accessory.BLADE.label, Accessory.WHISK.label), if (accessory == Accessory.WHISK) 1 else 0, 54) { setAccessory(if (it == 1) Accessory.WHISK else Accessory.BLADE) }, Ui.lp(Ui.u(180), Ui.WRAP))
 
-        val v = SafetyPolicy.checkJob(spec(), if (a.snapshot.hasSample) a.snapshot.actualTempC else null)
+        val v = SafetyPolicy.checkJob(spec(), a.snapshot.heat, a.codec)
             .filter { it.code != SafetyPolicy.HOT_BLEND }
         hint.text = v.firstOrNull()?.message ?: if (a.snapshot.hot && speed >= 4) tr("Contenu chaud : confirmation demandée") else ""
         Ui.setButtonEnabled(startBtn, v.isEmpty())
@@ -230,7 +230,12 @@ class ManualScreen(a: MainActivity, preset: app.toque.core.recipes.StepMachine? 
     override fun onSnapshot(s: Snapshot) {
         ring.set(if (s.hasSample) s.actualTempC else 0, if (s.jobActive && s.jobTempLevel > 0) Mcc.celsiusForLevel(s.jobTempLevel) else
             if (tempLevel > 0) Mcc.celsiusForLevel(tempLevel) else 0, s.speedLevel)
-        weight.text = if (s.hasSample) (if (s.running) "" else "${app.toque.ui.BowlScale.grams} g") else tr("Base non connectée")
+        // « — » plutôt qu'un faux zéro quand le poids net n'est pas connu (cf. Snapshot.weightKnown),
+        // et tant qu'une remise à zéro demandée n'est pas tranchée (cf. Snapshot.tareWaiting).
+        weight.text = if (!s.hasSample) tr("Base non connectée")
+            else if (s.running) ""
+            else if (!s.weightKnown || s.tareWaiting) "—"
+            else "${app.toque.ui.BowlScale.grams} g"
         val manualJob = s.kind?.name == "MANUAL" && (s.state == JobState.RUNNING || s.state == JobState.STARTING || s.state == JobState.PAUSED)
         live = manualJob && s.state != JobState.PAUSED
         tempCard.repeatEnabled = !live
@@ -267,7 +272,7 @@ class ManualScreen(a: MainActivity, preset: app.toque.core.recipes.StepMachine? 
     }
 
     private fun refreshHintOnly() {
-        val v = SafetyPolicy.checkJob(spec(), if (a.snapshot.hasSample) a.snapshot.actualTempC else null)
+        val v = SafetyPolicy.checkJob(spec(), a.snapshot.heat, a.codec)
             .filter { it.code != SafetyPolicy.HOT_BLEND }
         hint.text = v.firstOrNull()?.message ?: if (a.snapshot.hot && speed >= 4) tr("Contenu chaud : confirmation demandée") else ""
     }

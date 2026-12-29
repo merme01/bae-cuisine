@@ -154,8 +154,10 @@ class RunScreen(a: MainActivity) : Screen(a) {
         trBtn.visibility = if (hasOrig) View.VISIBLE else View.GONE
         if (hasOrig) trLabel.text = if (orig) tr("Traduire la recette") else tr("Voir en français")
         recipe.text = "${if (orig) (v["origTitle"] ?: v["title"]) else v["title"]}"
+        // « — » plutôt qu'un chiffre quand la balance n'a pas de net à annoncer, et rien du tout tant
+        // qu'une remise à zéro demandée n'est pas tranchée (cf. Snapshot.weightKnown, Snapshot.tareWaiting).
         measures.text = listOf(if (s.actualTempC > 0) "${s.actualTempC} °C" else tr("moins de 37 °C"), if (s.speedLevel > 0) tr("vitesse %d", s.speedLevel) else tr("lame arrêtée"),
-            if (s.running) "" else "${app.toque.ui.BowlScale.grams} g").filter { it.isNotEmpty() }.joinToString("   ·   ")
+            if (s.running || !s.weightKnown) "" else if (s.tareWaiting) "—" else "${app.toque.ui.BowlScale.grams} g").filter { it.isNotEmpty() }.joinToString("   ·   ")
         val k = "$phase/$step/${v["message"]}/$orig"
         if (k != key) {
             key = k

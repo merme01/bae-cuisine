@@ -10,6 +10,9 @@ import app.toque.core.i18n.tr
 import app.toque.core.json.list
 import app.toque.core.json.obj
 import app.toque.core.machine.Accessory
+import app.toque.core.machine.Limits
+import app.toque.core.machine.LoadState
+import app.toque.core.machine.SafetyPolicy
 import app.toque.core.machine.Snapshot
 import app.toque.core.recipes.Ingredient
 import app.toque.core.recipes.IngredientGroup
@@ -72,9 +75,13 @@ class WebService(
         ))
     }
 
-    fun command(p: String, b: Map<String, Any?>): WebBackend.Outcome? = when (p) {
-        "/api/cook" -> cook(b)
-        "/api/control" -> engine.control(str(b["action"]), (b["minutes"])?.let { num(it) }).toOutcome()
+    /**
+     * Commande du téléphone, ou de l'écran du robot quand [fromScreen] (WebControl.cook seulement). Ce drapeau
+     * n'est **jamais** lu dans le corps JSON (WEB-B2) : un téléphone ne peut pas se dire « écran du robot ».
+     */
+    fun command(p: String, b: Map<String, Any?>, fromScreen: Boolean = false): WebBackend.Outcome? = when (p) {
+        "/api/cook" -> cook(b, fromScreen)
+        "/api/control" -> control(b)
         "/api/manual" -> manual(b)
         "/api/tare" -> { tare(); ok() }
         "/api/warm" -> warm(b)
@@ -110,7 +117,10 @@ class WebService(
 
     // ------------------------------------------------------------------ cuisson
 
-    private fun cook(b: Map<String, Any?>): WebBackend.Outcome {
+    /** Dernier plan lancé par ce service (toutes les cuissons passent par ici) : de quoi savoir ce qu'un geste fera partir. */
+    @Volatile private var lastPlan: CookPlan? = null
+
+    private fun cook(b: Map<String, Any?>, fromScreen: Boolean): WebBackend.Outcome {
         val r0 = (b["id"] as? String)?.let { recipes.get(it) } ?: return err(404, tr("Recette introuvable"))
         val canon0 = recipes.getCanonical(r0.id) ?: r0
         val k = BowlLoad.factor(b["scale"])
@@ -120,7 +130,52 @@ class WebService(
         val plan = if (rc === r) StepAnalysis.plan(r) else RecipeTranslator.translatePlan(StepAnalysis.plan(rc), r)
         val at = num(b["at"]).let { if (it.isNaN()) 0 else it.toInt().coerceIn(0, 500) }
         val left = num(b["remainingMs"]).let { if (it.isNaN()) 0L else it.toLong().coerceIn(0, 6 * 3_600_000L) }
-        return engine.start(plan, truthy(b["hotBlendOk"]), if (b["screen"] == true) "robot" else "téléphone", k, at, left).toOutcome()
+        // Chauffe lancée d'ici (WEB-N2) : l'étape `at` si elle chauffe, et toute chauffe qui s'enchaînerait derrière
+        // sans un geste de plus (Stop.AUTO) — y compris sur une reprise (`at` > 0), qui n'est qu'un « Reprendre »
+        // de plus. Les chauffes situées après un arrêt « ajoute » ou « geste » sont jugées au moment où ce geste
+        // est donné du téléphone ([control]), sur le bol tel qu'il est alors. L'écran du robot (WEB-N1) n'est pas
+        // une chauffe à distance : la personne voit le bol, `Safety.kt` reste seul juge.
+        if (!fromScreen && plan.steps.isNotEmpty()) {
+            val i = at.coerceAtMost(plan.steps.size - 1)
+            if (heats(plan.steps[i].machine) || (plan.steps[i].stop == Stop.AUTO && autoChainHeats(plan, i + 1)))
+                remoteHeatRefusal(snapshot())?.let { return it }
+        }
+        val e = engine.start(plan, truthy(b["hotBlendOk"]), if (fromScreen) "robot" else "téléphone", k, at, left)
+        if (e == null) lastPlan = plan
+        return e.toOutcome()
+    }
+
+    /**
+     * Commande de cuisson venue **du téléphone** (l'écran du robot appelle le moteur directement). Un geste qui
+     * ferait partir une chauffe — « J'ai ajouté », « Reprendre », « Passer », un minuteur au bout duquel une
+     * étape chauffante s'enchaîne — est une chauffe à distance (WEB-N2) : même garde que le lancement, jugée
+     * sur le bol **maintenant**, avec ce qui vient d'y être versé. « Stop », « Pause », « Attendre » et
+     * « Terminer » ne sont jamais retenus.
+     */
+    private fun control(b: Map<String, Any?>): WebBackend.Outcome {
+        val action = str(b["action"])
+        if (action in setOf("added", "resume", "skip", "timer") && controlWouldHeat(action)) remoteHeatRefusal(snapshot(), gesture = true)?.let { return it }
+        return engine.control(action, (b["minutes"])?.let { num(it) }).toOutcome()
+    }
+
+    private fun controlWouldHeat(action: String): Boolean {
+        val v = engine.view() ?: return false
+        val plan = lastPlan
+        // plan inconnu (ne devrait pas arriver) : on suppose qu'il chauffe, la garde décide
+        if (plan == null || plan.id != v["recipeId"] || plan.steps.size != (v["steps"] as? Number)?.toInt()) return true
+        val i = (v["step"] as? Number)?.toInt() ?: return true
+        val phase = v["phase"]
+        val waiting = phase == CookEngine.ADD || phase == CookEngine.HAND
+        // hors de la phase où le geste a un sens, le moteur refuse lui-même, avec le bon message
+        return when (action) {
+            // le moteur fait tourner l'étape courante elle-même, puis ce qui s'enchaîne
+            "added" -> if (phase == CookEngine.TIMER) autoChainHeats(plan, i + 1)
+                else waiting && (heats(plan.steps.getOrNull(i)?.machine) || autoChainHeats(plan, i + 1))
+            "resume" -> phase == CookEngine.PAUSED && (heats(plan.steps.getOrNull(i)?.machine) || autoChainHeats(plan, i + 1))
+            "skip" -> waiting && autoChainHeats(plan, i + 1)
+            // minuteur d'une étape « geste » : à son terme, l'étape suivante est entrée si elle part seule
+            else -> phase == CookEngine.HAND && autoChainHeats(plan, i + 1)
+        }
     }
 
     /**
@@ -131,13 +186,87 @@ class WebService(
         val m = when (val x = manualSetting(b)) { is String -> return err(400, x); else -> x as StepMachine }
         val s = snapshot()
         if (s.lidOpen) return err(409, tr("Ferme le couvercle avant de démarrer."))
-        if (m.program == StepProgram.TURBO && s.actualTempC >= 60) return err(409, tr("Turbo refusé : le contenu est encore à %d °C (60 °C maximum).", s.actualTempC))
-        val hot = ((m.program == StepProgram.MANUAL && m.tempC == 0 && m.speed >= 4) || m.program == StepProgram.KNEAD) && s.actualTempC >= 60
+        // `Snapshot.hot`, le verdict du contrôleur, et non `actualTempC >= 60` : sur une base qui annonce
+        // 0 °C hors chauffe la comparaison est toujours fausse, de sorte que cette route laissait passer un
+        // Turbo sur un bol bouillant et, surtout, ne marquait jamais le plan « mixage chaud » — le robot
+        // refusait alors sans que le téléphone ait proposé la case à cocher qui permet de confirmer.
+        // Le message ne cite une température que si c'en est une (`Snapshot.tempReadable`).
+        // **Mesure chaude : refus sec.** Il y a un chiffre, rien à confirmer.
+        if (m.program == StepProgram.TURBO && s.hot && s.tempReadable) return err(409,
+            tr("Turbo refusé : le contenu est encore à %d °C (60 °C maximum).", s.actualTempC))
+        // **Chaud seulement présumé : le Turbo se confirme**, comme le mixage rapide. Le refus sec d'avant
+        // conseillait de « retirer le bol un instant » — un contresens (le retrait ne refroidit rien et ne
+        // prouve rien) et, depuis le 28/12, une opération qui ne lève plus rien du tout : la présomption ne
+        // tombe que sur déclaration **sur le robot**, où l'on voit dans le bol. D'ici on n'y voit pas ; ce
+        // qu'on peut donner, c'est un accord pour cette action-ci.
+        val hot = ((m.program == StepProgram.MANUAL && m.tempC == 0 && m.speed >= 4) ||
+            m.program == StepProgram.KNEAD || m.program == StepProgram.TURBO) && s.hot
         val label = str(b["label"]).take(60)
         val text = label.ifEmpty { tr("Réglage manuel") }
         if (!RecipeCleaner.safe(Recipe(id = "manuel", title = "manuel", steps = listOf(Step(text, m))))) return err(400, tr("Réglage hors des limites de sécurité du robot."))
-        val plan = CookPlan("manuel", tr("Mode manuel · %s", label.ifEmpty { tr("réglage libre") }), listOf(CookStep(text, m, null, Stop.AUTO, false, 0)), hot, 0)
-        return engine.start(plan, truthy(b["hotBlendOk"]), "téléphone").toOutcome()
+        // Après `safe` : un réglage hors limites reste un 400, il n'a pas à devenir un 409 de poids.
+        if (heats(m)) remoteHeatRefusal(s)?.let { return it }
+        // L'étape est marquée chaude (`CookStep.hot`) comme le fait l'analyse d'une recette : l'accord du
+        // lancement vise ce geste-là, nommé, et non « toute étape machine d'un plan qui demandait un accord ».
+        val plan = CookPlan("manuel", tr("Mode manuel · %s", label.ifEmpty { tr("réglage libre") }), listOf(CookStep(text, m, null, Stop.AUTO, hot, 0)), hot, 0)
+        return engine.start(plan, truthy(b["hotBlendOk"]), "téléphone").also { if (it == null) lastPlan = plan }.toOutcome()
+    }
+
+    /**
+     * ⚠ Refus propres aux chauffes **commandées à distance**, et à elles seules : trois raisons, dans cet
+     * ordre, toutes en 409.
+     *
+     * 1. **Bol mesuré vide** : la règle commune de `Safety.kt`, celle de toutes les origines (écran du
+     *    robot, recettes, programmes). La charge vient de `Snapshot.heatLoad`, seul endroit où cette
+     *    traduction s'écrit : elle repose sur le verdict du contrôleur (`weightProvesLoad`) et surtout pas
+     *    sur `weightKnown`, qui ne sait rien d'une tare — reconstruite ici, elle refusait sur un bol plein
+     *    qu'on venait de tarer, alors que `startJob` l'acceptait.
+     * 2. **Poids inconnu** : ce refus ne dit pas que le bol est vide, il dit que d'ici on ne peut pas le
+     *    savoir. La règle commune se tait sur un poids inconnu, à juste titre — un refus fondé sur
+     *    l'ignorance interdirait toute chauffe sur un Smart jamais calibré, et devant son robot
+     *    l'utilisateur voit le bol. Personne ne le voit quand la commande vient du téléphone.
+     * 3. **Moins de [Limits.MIN_HEAT_LOAD_G]** : ces 150 g ont toujours été l'exigence de cette route, et
+     *    y restent. La règle locale ne juge, elle, qu'un zéro ([Limits.EMPTY_BOWL_G]) : faire fondre 80 g
+     *    de beurre est une opération ordinaire devant le robot, mais « 99 min à 130 °C » lancé du
+     *    téléphone sur 80 g, en étant sorti, ne l'est pas. Le seuil se tait quand le net ne prouve rien
+     *    (bol taré sur le Connect, cf. 1) : refuser là-dessus était le défaut que
+     *    `warmTrustsTheControllerVerdict…` garde.
+     *
+     * **Appelée aux seuls instants où une chauffe démarre d'ici** ([heats] : température, Vapeur ou
+     * Rissoler) : `warm`, `manual`, `cook` quand l'étape de départ chauffe ou qu'une chauffe s'enchaîne
+     * derrière sans geste, et `control` quand un geste du téléphone en fait partir une. Pas sur un mixage
+     * à froid, qui n'a rien à prouver, ni pour une recette lancée sur l'écran du robot.
+     *
+     * Avant les trois : **référence de balance douteuse** (`scaleReferenceDoubtful`, net franchement négatif).
+     * Le contrôleur publie alors `weightKnown = true` et `netLoadG = null`, et aucune des trois raisons ne
+     * parlait : un bol plein taré par l'appli d'origine puis vidé lit −600 g, et la chauffe partait à vide.
+     *
+     * [gesture] : le refus vise un geste (« J'ai ajouté », « Reprendre »…) d'une recette **déjà lancée** —
+     * le message ne dit donc pas de la lancer depuis le robot, mais d'y confirmer le geste.
+     */
+    private fun remoteHeatRefusal(s: Snapshot, gesture: Boolean = false): WebBackend.Outcome? {
+        SafetyPolicy.checkDryHeatStart(s.heatLoad)?.let { return err(409, it.message, SafetyPolicy.DRY_HEAT) }
+        if (s.scaleReferenceDoubtful) return err(
+            409,
+            tr("Balance douteuse : d'ici je ne peux pas savoir ce que contient le bol. Sur le robot, Robot › Entretien › « Peser le bol vide », puis réessaie."),
+            WEIGHT_UNSUPERVISED,
+        )
+        if (!s.weightKnown) return err(
+            409,
+            tr("Poids inconnu : d'ici je ne peux pas voir si le bol est vide. Sur le robot, Robot › Entretien › « Peser le bol vide », puis réessaie."),
+            WEIGHT_UNSUPERVISED,
+        )
+        // Le net **vrai** (`netLoadG`), jamais `weightG` : celui-ci porte le zéro logiciel posé par
+        // « Zéro » en recette et retombe à 0 sur un bol plein. Inconnu, le seuil se tait — c'est le refus
+        // de supervision juste au-dessus qui a déjà parlé.
+        val net = s.netLoadG
+        if (net != null && net < Limits.MIN_HEAT_LOAD_G) return err(
+            409,
+            if (gesture) tr("Chauffe à distance refusée : le bol contient moins de %d g et personne ne le surveille. Confirme sur le robot (ouvre puis referme le couvercle, ou touche le bouton de l'écran).", Limits.MIN_HEAT_LOAD_G)
+            else tr("Chauffe à distance refusée : le bol contient moins de %d g et personne ne le surveille. Lance-la depuis l'écran du robot.", Limits.MIN_HEAT_LOAD_G),
+            WEIGHT_UNSUPERVISED,
+        )
+        return null
     }
 
     /**
@@ -151,12 +280,17 @@ class WebService(
         val s = snapshot()
         if (!s.bowlDetected) return err(409, tr("Mets le bol en place."))
         if (s.lidOpen) return err(409, tr("Ferme le couvercle avant de démarrer."))
-        if (s.weightG < 150) return err(409, tr("Le bol semble vide : pas de chauffe à vide (150 g minimum)."))
+        // Chauffe à vide : la règle commune de `Safety.kt`, qui vaut désormais pour toutes les origines
+        // (écran du robot, recettes, programmes) et plus seulement ici. Même statut 409 qu'avant, même
+        // seuil ; ce qui change est qu'elle n'est plus refaite à la main sur un seuil recopié.
+        // Le poids annoncé ne prouve plus la charge après une tare : le contrôleur le dit
+        // (`netLoadG`), et la route s'y range au lieu de conclure « vide » d'un zéro fabriqué.
+        remoteHeatRefusal(s)?.let { return it }
         val m = StepMachine(StepProgram.MANUAL, seconds = min * 60, speed = 1, tempC = 60, reverse = true)
         val text = tr("Maintien au chaud à 60 °C")
         if (!RecipeCleaner.safe(Recipe(id = "manuel", title = "manuel", steps = listOf(Step(text, m))))) return err(400, tr("Réglage hors des limites de sécurité du robot."))
         val plan = CookPlan("manuel", tr("Maintien au chaud · 60 °C"), listOf(CookStep(text, m, null, Stop.AUTO, false, 0)), false, 0)
-        return engine.start(plan, false, "téléphone").toOutcome()
+        return engine.start(plan, false, "téléphone").also { if (it == null) lastPlan = plan }.toOutcome()
     }
 
     // ------------------------------------------------------------------ recettes créées
@@ -239,6 +373,20 @@ class WebService(
     }
 
     companion object {
+        /**
+         * Un réglage chauffe : une température, ou un programme qui chauffe par lui-même (Vapeur : niveau 17,
+         * Rissoler : niveau 19, cf. `Programs` dans Safety.kt) alors que son `tempC` vaut 0. À rapprocher de
+         * `Setting.heated` dans core (règle partagée à créer là-bas, hors du périmètre web).
+         */
+        fun heats(m: StepMachine?): Boolean = m != null && (m.tempC > 0 || m.program == StepProgram.STEAM || m.program == StepProgram.TOAST)
+
+        /** Une chauffe part-elle sans geste à partir de l'étape [from] (étapes enchaînées, Stop.AUTO) ? */
+        private fun autoChainHeats(plan: CookPlan, from: Int): Boolean {
+            var j = from
+            while (j < plan.steps.size && plan.steps[j].stop == Stop.AUTO) { if (heats(plan.steps[j].machine)) return true; j++ }
+            return false
+        }
+
         private val TEMPS_OK = setOf(0, 37, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100, 105, 110, 115, 120, 125, 130)
 
         /** Nombre ou chaîne numérique seulement (comme Setting.speed: Int) : pas de [5], true, null. NaN sinon. */
@@ -280,7 +428,16 @@ class WebService(
         }
 
         private fun ok(vararg extra: Pair<String, Any?>) = WebBackend.Outcome(200, linkedMapOf<String, Any?>("ok" to true).apply { putAll(extra) })
-        fun err(status: Int, msg: String) = WebBackend.Outcome(status, linkedMapOf("error" to msg))
+        /**
+         * Refus de supervision de la route distante : « d'ici, je ne peux pas voir si le bol est vide ».
+         * Distinct de `SafetyPolicy.DRY_HEAT`, qui affirme le bol vide, mesure à l'appui.
+         */
+        const val WEIGHT_UNSUPERVISED = "weight_unsupervised"
+
+        /** [code] : raison lisible par la page, en plus du message. Absent quand il n'y en a pas. */
+        fun err(status: Int, msg: String, code: String? = null) = WebBackend.Outcome(
+            status, linkedMapOf<String, Any?>("error" to msg).apply { if (code != null) put("code", code) },
+        )
         private fun String?.toOutcome() = if (this == null) ok() else err(409, this)
     }
 }

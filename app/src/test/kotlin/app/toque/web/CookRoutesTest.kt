@@ -7,6 +7,8 @@ import app.toque.core.json.obj
 import app.toque.core.machine.Accessory
 import app.toque.core.machine.JobSpec
 import app.toque.core.machine.LinkState
+import app.toque.core.machine.LoadState
+import app.toque.core.machine.SafetyPolicy
 import app.toque.core.machine.Snapshot
 import app.toque.core.machine.Verdict
 import app.toque.core.recipes.Ingredient
@@ -17,6 +19,7 @@ import app.toque.core.recipes.StepMachine
 import app.toque.core.recipes.StepProgram
 import app.toque.core.recipes.Weigh
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -26,13 +29,18 @@ import java.nio.file.Files
 
 /** Routes de commande branchées sur le vrai WebService + CookEngine (machine remplacée par un faux pilote). */
 class CookRoutesTest {
-    private var snap = Snapshot(link = LinkState.READY, hasSample = true, bowlDetected = true, weightG = 0, actualTempC = 23)
+    // `netLoadG = 0` : bol **mesuré** vide, l'état de départ de ces essais. Sans lui le net serait inconnu
+    // et la règle de chauffe à vide se tairait, ce qui n'est pas ce que ces essais décrivent.
+    private var snap = Snapshot(
+        link = LinkState.READY, hasSample = true, bowlDetected = true,
+        weightG = 0, netLoadG = 0, actualTempC = 23,
+    )
     private val ops = ArrayList<String>()
     private var verdict: Verdict = Verdict.OK
     private val driver = object : CookDriver {
         override fun start(spec: JobSpec, done: (Verdict) -> Unit) { ops += "start ${spec.kind} ${spec.totalMs}"; done(verdict) }
         override fun stop() { ops += "stop" }
-        override fun turboDown(accessory: Accessory, done: (Verdict) -> Unit) { ops += "turbo"; done(verdict) }
+        override fun turboDown(accessory: Accessory, confirmedHot: Boolean, done: (Verdict) -> Unit) { ops += if (confirmedHot) "turbo+accord" else "turbo"; done(verdict) }
         override fun turboUp() { ops += "up" }
     }
     private val engine = CookEngine(driver)
@@ -90,13 +98,30 @@ class CookRoutesTest {
     private fun json(r: Response) = Json.parse(String(r.body, Charsets.UTF_8)).obj()
     private fun token() = json(post("/api/pair", "{\"code\":\"${pairing.open()}\",\"device\":\"test\"}"))["token"] as String
 
+    /**
+     * Le trou que la première version de cette règle laissait ouvert : `/api/warm` était gardée, mais
+     * `/api/manual` montait à 130 °C pendant 99 minutes **sans aucune garde de poids**, et
+     * `/api/cook` lançait une recette chauffante de la même façon. La justification écrite pour
+     * `warm` — d'ici personne ne voit le bol — vaut mot pour mot pour elles, et en pire.
+     */
+    @Test fun everyRemoteHeatNeedsAWatchedBowl() {
+        val t = token()
+        // mode manuel chauffant, bol léger : refusé de loin
+        snap = snap.copy(weightG = 80, netLoadG = 80); engine.tick(0, snap)
+        val maigre = post("/api/manual", "{\"program\":\"manuel\",\"seconds\":600,\"speed\":1,\"tempC\":100}", t)
+        assertEquals(409, maigre.status)
+        // le même réglage, bol chargé : accepté
+        snap = snap.copy(weightG = 600, netLoadG = 600); engine.tick(100, snap)
+        assertEquals(200, post("/api/manual", "{\"program\":\"manuel\",\"seconds\":600,\"speed\":1,\"tempC\":100}", t).status)
+    }
+
     @Test fun warmIsFixedAndGuarded() {
         val t = token()
         assertEquals(401, post("/api/warm", "{\"minutes\":20}").status)
         assertEquals(400, post("/api/warm", "{\"minutes\":90}", t).status)          // 60 min au plus
         assertEquals(400, post("/api/warm", "{\"minutes\":2}", t).status)
         assertEquals(409, post("/api/warm", "{\"minutes\":20}", t).status)         // bol vide : pas de chauffe à vide
-        snap = snap.copy(weightG = 600, lidOpen = true); engine.tick(0, snap)
+        snap = snap.copy(weightG = 600, netLoadG = 600, lidOpen = true); engine.tick(0, snap)
         assertEquals(409, post("/api/warm", "{\"minutes\":20}", t).status)         // couvercle ouvert
         snap = snap.copy(lidOpen = false, bowlDetected = false); engine.tick(0, snap)
         assertEquals(409, post("/api/warm", "{\"minutes\":20,\"tempC\":130,\"speed\":10}", t).status)   // pas de bol
@@ -105,6 +130,55 @@ class CookRoutesTest {
         assertEquals(200, post("/api/warm", "{\"minutes\":20,\"tempC\":130,\"speed\":10}", t).status)
         val run = json(get("/api/state"))["run"].obj()
         assertEquals("Maintien au chaud · 60 °C", run["title"])
+    }
+
+    /**
+     * Chauffe à vide, route téléphone : la règle est désormais celle de `Safety.kt`, commune à toutes les
+     * origines (tâche 14). Elle ne refuse que sur un poids net **connu** et sous le seuil. Un poids
+     * inconnu — balance brute du Smart, bol vide jamais pesé — ne prouve pas que le bol est vide : il ne
+     * refuse plus, sans quoi un Smart non calibré ne chaufferait jamais. Le bol **mesuré** vide, lui,
+     * reste refusé en 409 (cf. `warmIsFixedAndGuarded`), ici comme depuis l'écran du robot.
+     */
+    @Test fun warmFollowsTheCommonDryHeatRule() {
+        val t = token()
+        snap = snap.copy(weightG = 0, weightKnown = true, netLoadG = 0); engine.tick(0, snap)
+        val vide = post("/api/warm", "{\"minutes\":20}", t)
+        assertEquals(409, vide.status)                                         // bol mesuré vide
+        assertEquals(SafetyPolicy.DRY_HEAT, json(vide)["code"])
+        snap = snap.copy(weightG = 600, weightKnown = true, netLoadG = 600); engine.tick(0, snap)
+        assertEquals(200, post("/api/warm", "{\"minutes\":20}", t).status)
+    }
+
+    /**
+     * **Le téléphone se range au verdict du contrôleur, il ne le refait pas.** Bol plein qu'on vient de
+     * tarer pour peser un ajout : le net retombe sous le seuil, mais il ne prouve plus rien
+     * (`Snapshot.netLoadG` nul, cf. `MachineController.loadForDryHeat`). Refuser ici « le bol
+     * semble vide » sur un bol plein, pendant que l'écran du robot accepte, était le défaut corrigé
+     * localement et resté vivant sur cette route.
+     */
+    @Test fun warmTrustsTheControllerVerdictRatherThanRecomputingIt() {
+        val t = token()
+        snap = snap.copy(weightG = 0, weightKnown = true, netLoadG = null); engine.tick(0, snap)
+        assertEquals(200, post("/api/warm", "{\"minutes\":20}", t).status)
+    }
+
+    /**
+     * Poids inconnu : la règle commune se tait (un poids inconnu ne prouve pas le bol vide), mais la
+     * route **distante** refuse quand même, pour une autre raison et sous un autre code — d'ici personne
+     * ne voit le bol, et « maintien au chaud 60 min » chaufferait un bol vide une heure. Devant le robot,
+     * la même demande passe : c'est pourquoi ce refus n'est pas dans `Safety.kt`.
+     */
+    @Test fun warmRefusesAnUnknownWeightForWantOfEyesOnTheBowl() {
+        val t = token()
+        // Comme le contrôleur le publierait : un poids inconnu ne prouve rien non plus.
+        snap = snap.copy(weightG = 600, weightKnown = false, netLoadG = null); engine.tick(0, snap)
+        val r = post("/api/warm", "{\"minutes\":20}", t)
+        assertEquals(409, r.status)
+        assertEquals(WebService.WEIGHT_UNSUPERVISED, json(r)["code"])
+        // et ce n'est pas la règle de chauffe à vide : elle, sur ce poids-là, n'a rien à dire
+        assertNull(SafetyPolicy.checkDryHeatStart(LoadState.UNKNOWN))
+        snap = snap.copy(weightKnown = true, netLoadG = 600); engine.tick(0, snap)
+        assertEquals(200, post("/api/warm", "{\"minutes\":20}", t).status)
     }
 
     @Test fun remindersAndHistory() {
@@ -175,6 +249,40 @@ class CookRoutesTest {
         assertEquals(1200L, run["add"].obj()["grams"])
     }
 
+    /**
+     * **Une chauffe commandée du téléphone exige les mêmes yeux que « maintien au chaud ».** Le refus de
+     * supervision et le minimum de 150 g n'existaient que sur `/api/warm`, alors que `/api/manual` atteint
+     * 130 °C pendant 99 minutes et que `/api/cook` démarre une recette entière. Bol vide, bol inconnu,
+     * ou charge trop faible pour absorber une heure de chauffe sans personne devant : refusé ici, accepté
+     * comme avant depuis l'écran du robot, où l'utilisateur voit le bol.
+     *
+     * N'est jugé que ce qui **chauffe** : un mixage à froid n'a rien à prouver (cf. les 200 de
+     * `manualIsValidatedThenRunsThroughTheEngine`, tous sans température).
+     */
+    @Test fun remoteHeatNeedsEyesAndRealContents() {
+        val t = token()
+        val chauffe = "{\"program\":\"manuel\",\"seconds\":600,\"speed\":2,\"tempC\":100}"
+        // bol mesuré vide : la règle commune de chauffe à vide
+        snap = snap.copy(weightG = 0, weightKnown = true, netLoadG = 0); engine.tick(0, snap)
+        val vide = post("/api/manual", chauffe, t)
+        assertEquals(409, vide.status)
+        assertEquals(SafetyPolicy.DRY_HEAT, json(vide)["code"])
+        // poids inconnu : d'ici personne ne voit le bol
+        snap = snap.copy(weightG = 600, weightKnown = false, netLoadG = null); engine.tick(100, snap)
+        val inconnu = post("/api/manual", chauffe, t)
+        assertEquals(409, inconnu.status)
+        assertEquals(WebService.WEIGHT_UNSUPERVISED, json(inconnu)["code"])
+        // 80 g : l'écran du robot l'accepte (dryHeatAllowsASmallButRealLoad), le téléphone non
+        snap = snap.copy(weightG = 80, weightKnown = true, netLoadG = 80); engine.tick(200, snap)
+        assertEquals(409, post("/api/manual", chauffe, t).status)
+        // un mixage à froid, lui, n'a rien à prouver sur ce bol-là
+        assertEquals(200, post("/api/manual", "{\"program\":\"manuel\",\"seconds\":10,\"speed\":2}", t).status)
+        engine.abort(); repeat(60) { engine.tick(300 + it * 100L, snap) }
+        // bol réellement chargé : la chauffe part
+        snap = snap.copy(weightG = 600, netLoadG = 600); engine.tick(10_000, snap)
+        assertEquals(200, post("/api/manual", chauffe, t).status)
+    }
+
     @Test fun manualIsValidatedThenRunsThroughTheEngine() {
         val t = token()
         assertEquals("Vitesse de 1 à 10.", json(post("/api/manual", "{\"program\":\"manuel\",\"seconds\":10,\"speed\":11}", t))["error"])
@@ -198,6 +306,75 @@ class CookRoutesTest {
         assertEquals("cooking", engine.phase)
         assertEquals(listOf("start MANUAL 10000"), ops)
         assertTrue(backend.journal.lines.any { it.msg.startsWith("mode manuel « Mixer » : manuel, 10 s, vitesse 5") })
+    }
+
+    /**
+     * **Le cul-de-sac du consentement, sur une base qui annonce 0 °C hors chauffe.** La route jugeait le
+     * mixage chaud sur `actualTempC >= 60`, toujours faux ici : le plan n'était pas marqué « mixage
+     * chaud », le téléphone ne proposait donc aucune case à cocher, et c'est le contrôleur qui refusait —
+     * un refus sans aucun moyen de confirmer à distance. Elle part maintenant de `Snapshot.hot`, le
+     * verdict du contrôleur, et le même « j'autorise » qu'ailleurs débloque la commande.
+     */
+    @Test fun aPresumedHotBowlCanStillBeConfirmedFromThePhone() {
+        val t = token()
+        // Smart au repos : 0 °C annoncé, mesure inexploitable, contenu présumé chaud
+        snap = snap.copy(actualTempC = 0, tempReliable = false, contentMayBeHot = true)
+        engine.tick(100, snap)
+        assertEquals("Autorise le mixage chaud pour lancer cette recette.",
+            json(post("/api/manual", "{\"program\":\"manuel\",\"seconds\":10,\"speed\":5}", t))["error"])
+        assertEquals(200, post("/api/manual", "{\"program\":\"manuel\",\"seconds\":10,\"speed\":5,\"hotBlendOk\":true}", t).status)
+        var now = 100L
+        repeat(60) { now += 100; engine.tick(now, snap) }
+        assertEquals("cooking", engine.phase)
+        assertEquals(listOf("start MANUAL 10000"), ops)
+    }
+
+    /**
+     * **Le Turbo sur chaud présumé se confirme, et le refus ne cite jamais un zéro comme une température.**
+     * « Le contenu est encore à 0 °C » affirmait le froid dans la phrase même qui refusait pour cause de
+     * chaleur. Et le refus *sec* a disparu avec la règle du 28/12 : sur une base qui ne mesure rien, il
+     * rendait impossible toute recette contenant une étape Turbo. Mesuré chaud, en revanche, il tient.
+     */
+    @Test fun turboOnPresumedHeatAsksForConsentAndNeverQuotesAnUnmeasuredZero() {
+        val t = token()
+        snap = snap.copy(actualTempC = 0, tempReliable = false, contentMayBeHot = true)
+        engine.tick(100, snap)
+        val msg = json(post("/api/manual", "{\"program\":\"turbo\",\"pulses\":2}", t))["error"].toString()
+        assertFalse(msg, msg.contains("0 °C"))
+        assertTrue("rien n'est parti sans accord : $ops", ops.isEmpty())
+        // Avec l'accord explicite, le Turbo part.
+        assertEquals(200, post("/api/manual", "{\"program\":\"turbo\",\"pulses\":2,\"hotBlendOk\":true}", t).status)
+        var now = 100L
+        repeat(200) { now += 100; engine.tick(now, snap) }
+        assertTrue("le Turbo confirmé part sur le fil, accord compris : phase=${engine.phase} ops=$ops", ops.contains("turbo+accord"))
+        // Sur une base qui mesure, le degré revient dans le message et aucun accord n'ouvre quoi que ce soit.
+        ops.clear()
+        snap = snap.copy(actualTempC = 75, tempReliable = true, contentMayBeHot = false)
+        engine.tick(now + 100, snap)
+        val hard = json(post("/api/manual", "{\"program\":\"turbo\",\"pulses\":2,\"hotBlendOk\":true}", t))["error"].toString()
+        assertTrue(hard, hard.startsWith("Turbo refusé"))
+        assertTrue(hard, hard.contains("75 °C"))
+        assertTrue("une mesure ne se confirme pas : $ops", ops.isEmpty())
+    }
+
+    /**
+     * Ce que la page a sur quoi brancher : le verdict du contrôleur (`hot`), le fait que le degré ne soit
+     * pas une mesure (`tempKnown`), et l'explication du « — » de la balance (`emptyBowlRefsMissing`).
+     * Sans ces champs la page ne pouvait que republier `tempC` — d'où « Bol 0° » sur un bol bouillant.
+     */
+    @Test fun theStateCarriesTheVerdictsThePhoneMustConsult() {
+        val cold = json(get("/api/state"))["machine"].obj()
+        assertEquals(false, cold["hot"])
+        assertEquals(true, cold["tempKnown"])
+        assertEquals(false, cold["emptyBowlRefsMissing"])
+        snap = snap.copy(actualTempC = 0, tempReliable = false, contentMayBeHot = true,
+            weightKnown = false, emptyBowlRefsMissing = true)
+        engine.tick(100, snap)
+        val m = json(get("/api/state"))["machine"].obj()
+        assertEquals(true, m["hot"])
+        assertEquals(false, m["tempKnown"])
+        assertEquals(false, m["weightKnown"])
+        assertEquals(true, m["emptyBowlRefsMissing"])
     }
 
     @Test fun safetyRefusalIsReportedInTheRun() {
@@ -243,5 +420,163 @@ class CookRoutesTest {
         val again = UserStore(File(dir, "web.json"))
         assertEquals("Bon", again.notesJson()["notes"].obj()["soupe"].obj()["note"])
         assertTrue(again.rev > 1)
+    }
+
+    // ------------------------------------------------------------------ WEB-N1 / WEB-N2 : chauffe à distance
+
+    /** Recette qui chauffe dès sa première étape, chargée avant (« Mettre … » puis « Faire fondre. » enchaîné). */
+    private fun fondre() {
+        recipes["fondre"] = Recipe(id = "fondre", title = "Chocolat fondu",
+            steps = listOf(Step("Mettre 80 g de chocolat.", weigh = Weigh("chocolat", 80)), Step("Faire fondre.", StepMachine(StepProgram.MANUAL, 180, 1, 50))))
+    }
+
+    /**
+     * **WEB-N1** : une recette lancée **depuis l'écran du robot** n'est pas une chauffe à distance. L'écran passe
+     * par `WebService.command(…, fromScreen = true)` (WebControl.cook) ; seul `Safety.kt` juge alors, comme
+     * pour le mode manuel du robot. Le même lancement depuis le téléphone reste refusé.
+     */
+    @Test fun aRecipeLaunchedFromTheRobotScreenIsNotARemoteHeat() {
+        recipes["chaud"] = Recipe(id = "chaud", title = "Beurre fondu", steps = listOf(Step("Faire fondre.", StepMachine(StepProgram.MANUAL, 120, 1, 100))))
+        val t = token()
+        // 80 g mesurés : accepté devant le robot, refusé du téléphone
+        snap = snap.copy(weightG = 80, weightKnown = true, netLoadG = 80); engine.tick(0, snap)
+        assertEquals(409, post("/api/cook", "{\"id\":\"chaud\"}", t).status)
+        assertEquals(200, service.command("/api/cook", mapOf("id" to "chaud"), fromScreen = true)!!.status)
+        assertEquals("robot", engine.view()!!["from"])
+        engine.abort(); engine.control("clear")
+        // poids inconnu (Smart jamais pesé) : même chose
+        snap = snap.copy(weightG = 600, weightKnown = false, netLoadG = null); engine.tick(100, snap)
+        assertEquals(WebService.WEIGHT_UNSUPERVISED, json(post("/api/cook", "{\"id\":\"chaud\"}", t))["code"])
+        assertEquals(200, service.command("/api/cook", mapOf("id" to "chaud"), fromScreen = true)!!.status)
+    }
+
+    /** **WEB-B2** : le corps envoyé par le téléphone ne peut pas se dire « écran du robot ». */
+    @Test fun thePhoneCannotClaimToBeTheRobotScreen() {
+        recipes["chaud"] = Recipe(id = "chaud", title = "Beurre fondu", steps = listOf(Step("Faire fondre.", StepMachine(StepProgram.MANUAL, 120, 1, 100))))
+        val t = token()
+        snap = snap.copy(weightG = 80, weightKnown = true, netLoadG = 80); engine.tick(0, snap)
+        assertEquals(409, post("/api/cook", "{\"id\":\"chaud\",\"screen\":true}", t).status)
+        snap = snap.copy(weightG = 600, netLoadG = 600); engine.tick(100, snap)
+        assertEquals(200, post("/api/cook", "{\"id\":\"chaud\",\"screen\":true}", t).status)
+        assertEquals("téléphone", engine.view()!!["from"])
+    }
+
+    /** **WEB-N2** : Vapeur et Rissoler chauffent (niveaux 17 et 19), la garde distante les voit. */
+    @Test fun steamAndToastAreRemoteHeatsToo() {
+        val t = token()
+        snap = snap.copy(weightG = 30, weightKnown = true, netLoadG = 30); engine.tick(0, snap)
+        for (p in listOf("vapeur", "rissoler")) {
+            val r = post("/api/manual", "{\"program\":\"$p\",\"seconds\":600}", t)
+            assertEquals(p, 409, r.status)
+            assertEquals(p, WebService.WEIGHT_UNSUPERVISED, json(r)["code"])
+        }
+        snap = snap.copy(weightG = 600, weightKnown = false, netLoadG = null); engine.tick(100, snap)
+        assertEquals(409, post("/api/manual", "{\"program\":\"rissoler\",\"seconds\":600}", t).status)
+        // le pétrissage ne chauffe pas : rien à prouver
+        assertEquals(200, post("/api/manual", "{\"program\":\"petrir\",\"seconds\":60}", t).status)
+    }
+
+    /** **WEB-N2** : une chauffe enchaînée seule après une première étape à froid est jugée au lancement. */
+    @Test fun aHeatChainedAfterAColdFirstStepIsGuardedAtLaunch() {
+        recipes["chaine"] = Recipe(id = "chaine", title = "Chaîne",
+            steps = listOf(Step("Mettre 50 g d'oignon.", weigh = Weigh("oignon", 50)), Step("Mixer.", StepMachine(StepProgram.MANUAL, 5, 5)), Step("Cuire.", StepMachine(StepProgram.MANUAL, 600, 1, 100))))
+        val plan = app.toque.core.cook.StepAnalysis.plan(recipes["chaine"]!!)
+        assertEquals("auto", plan.steps[2].stop)        // le cas décrit : la chauffe part sans geste
+        val t = token()
+        snap = snap.copy(weightG = 600, weightKnown = false, netLoadG = null); engine.tick(0, snap)
+        // reprise à l'étape du mixage (« at » = 1) : l'étape 2 chaufferait sans personne
+        assertEquals(409, post("/api/cook", "{\"id\":\"chaine\",\"at\":1}", t).status)
+        assertNull(engine.view())
+        // une première étape qui attend un geste ne chauffe rien au lancement
+        assertEquals(200, post("/api/cook", "{\"id\":\"chaine\"}", t).status)
+    }
+
+    /**
+     * **WEB-N2** : « J'ai ajouté » / « Reprendre » envoyés du téléphone, quand ils font partir une chauffe, sont
+     * des chauffes à distance — jugées sur le bol **à cet instant**, c'est-à-dire avec ce qui vient d'être versé.
+     * Le même geste sur l'écran du robot (WebControl.control → moteur) n'est pas concerné.
+     */
+    @Test fun addedFromThePhoneThatStartsAHeatIsGuarded() {
+        fondre()
+        val t = token()
+        snap = snap.copy(weightG = 0, weightKnown = true, netLoadG = 0); engine.tick(0, snap)
+        assertEquals(200, post("/api/cook", "{\"id\":\"fondre\"}", t).status)
+        assertEquals("add", engine.view()!!["phase"])
+        // rien n'a été versé : refus, et le moteur attend toujours
+        val vide = post("/api/control", "{\"action\":\"added\"}", t)
+        assertEquals(409, vide.status)
+        assertEquals(SafetyPolicy.DRY_HEAT, json(vide)["code"])
+        assertEquals("add", engine.view()!!["phase"])
+        // 80 g versés : moins de 150 g, personne devant
+        snap = snap.copy(weightG = 80, netLoadG = 80); engine.tick(100, snap)
+        assertEquals(409, post("/api/control", "{\"action\":\"added\"}", t).status)
+        // devant le robot, le même geste passe (Safety.kt seul juge)
+        assertNull(engine.control("added"))
+        engine.abort(); engine.control("clear")
+        // et du téléphone avec un vrai contenu
+        snap = snap.copy(weightG = 600, netLoadG = 600); engine.tick(200, snap)
+        assertEquals(200, post("/api/cook", "{\"id\":\"fondre\"}", t).status)
+        assertEquals(200, post("/api/control", "{\"action\":\"added\"}", t).status)
+        // le Stop, lui, n'est jamais jugé
+        snap = snap.copy(weightG = 0, netLoadG = 0); engine.tick(300, snap)
+        assertEquals(200, post("/api/control", "{\"action\":\"stop\"}", t).status)
+    }
+
+    /** « Reprendre » une chauffe depuis le téléphone est une chauffe à distance ; depuis le robot, non. Hors pause, le moteur répond lui-même. */
+    @Test fun resumingAHeatFromThePhoneIsGuarded() {
+        val t = token()
+        snap = snap.copy(weightG = 600, weightKnown = true, netLoadG = 600); engine.tick(0, snap)
+        assertEquals(200, post("/api/manual", "{\"program\":\"rissoler\",\"seconds\":300}", t).status)
+        repeat(60) { engine.tick(100L + it * 100L, snap) }          // fin du compte à rebours : ça cuit
+        assertEquals("cooking", engine.view()!!["phase"])
+        assertEquals("La cuisson n'est pas en pause.", json(post("/api/control", "{\"action\":\"resume\"}", t))["error"])
+        assertEquals(200, post("/api/control", "{\"action\":\"pause\"}", t).status)
+        snap = snap.copy(weightKnown = false, netLoadG = null); engine.tick(7_000, snap)
+        assertEquals(WebService.WEIGHT_UNSUPERVISED, json(post("/api/control", "{\"action\":\"resume\"}", t))["code"])
+        assertNull(engine.control("resume"))
+    }
+
+    /**
+     * Référence de balance douteuse (net franchement négatif) : le contrôleur publie `weightKnown = true` mais
+     * `netLoadG = null`. Cas réel : l'appli d'origine a taré un bol plein, la personne le vide, le net lit
+     * −600 g. Aucune des trois raisons ne parlait et une chauffe lancée d'ici partait sur un bol vide.
+     * Toutes les chauffes à distance — lancement, manuel, maintien, gestes — refusent.
+     */
+    @Test fun aDoubtfulScaleReferenceRefusesEveryRemoteHeat() {
+        fondre()
+        val t = token()
+        snap = snap.copy(weightG = 600, weightKnown = true, netLoadG = 600); engine.tick(0, snap)
+        assertEquals(200, post("/api/cook", "{\"id\":\"fondre\"}", t).status)
+        assertEquals("add", engine.view()!!["phase"])
+        snap = snap.copy(weightG = -600, weightKnown = true, netLoadG = null, scaleReferenceDoubtful = true); engine.tick(100, snap)
+        val geste = post("/api/control", "{\"action\":\"added\"}", t)
+        assertEquals(409, geste.status)
+        assertEquals(WebService.WEIGHT_UNSUPERVISED, json(geste)["code"])
+        assertTrue((json(geste)["error"] as String).contains("Peser le bol vide"))
+        assertEquals("add", engine.view()!!["phase"])
+        engine.abort(); engine.control("clear")
+        repeat(60) { engine.tick(200 + it * 100L, snap) }
+        assertEquals(409, post("/api/warm", "{\"minutes\":20}", t).status)
+        assertEquals(409, post("/api/manual", "{\"program\":\"manuel\",\"seconds\":600,\"speed\":2,\"tempC\":100}", t).status)
+        assertEquals(409, post("/api/cook", "{\"id\":\"soupe\",\"at\":1}", t).status)
+        // un mixage à froid n'a rien à prouver
+        assertEquals(200, post("/api/manual", "{\"program\":\"manuel\",\"seconds\":10,\"speed\":2}", t).status)
+    }
+
+    /**
+     * W2-5 : un geste du téléphone refusé pendant une recette qui tourne déjà ne dit pas « Lance-la depuis
+     * l'écran du robot » : la recette est lancée, le bon geste est de confirmer sur le robot.
+     */
+    @Test fun aRefusedGestureSaysToConfirmOnTheRobotNotToLaunch() {
+        fondre()
+        val t = token()
+        snap = snap.copy(weightG = 600, weightKnown = true, netLoadG = 600); engine.tick(0, snap)
+        assertEquals(200, post("/api/cook", "{\"id\":\"fondre\"}", t).status)
+        snap = snap.copy(weightG = 80, netLoadG = 80); engine.tick(100, snap)
+        val r = json(post("/api/control", "{\"action\":\"added\"}", t))
+        val msg = r["error"] as String
+        assertFalse(msg, msg.contains("Lance-la"))
+        assertTrue(msg, msg.contains("Confirme sur le robot"))
+        assertEquals(WebService.WEIGHT_UNSUPERVISED, r["code"])
     }
 }

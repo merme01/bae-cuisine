@@ -7,17 +7,20 @@ import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import app.toque.ToqueApp
 import app.toque.core.i18n.tr
 import app.toque.core.machine.RootShell
 import app.toque.core.update.Release
 import app.toque.core.update.Releases
+import app.toque.core.update.RootInstall
 import app.toque.ui.MainActivity
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.SecureRandom
 import javax.net.ssl.SSLException
 
 /**
@@ -25,7 +28,11 @@ import javax.net.ssl.SSLException
  * Toutes les méthodes sont bloquantes : à appeler hors du fil de l'interface.
  */
 class Updater(private val context: Context) {
-    class Failure(message: String) : Exception(message)
+    /**
+     * Échec lisible. [keepPortSuspended] : `pm install` tourne peut-être encore (il n'a pas rendu la main après son
+     * arrêt) ; l'appelant ne rend PAS le moteur (port série) : Android peut encore arrêter Bae pour l'installer.
+     */
+    class Failure(message: String, val keepPortSuspended: Boolean = false) : Exception(message)
 
     private val log = ToqueApp.of(context).log
 
@@ -118,25 +125,61 @@ class Updater(private val context: Context) {
         if (RootShell.available()) installRoot(apk) else installSession(apk)
     }
 
+    /**
+     * Installation silencieuse (root). Copie dans un dossier neuf créé par root ([RootInstall] : jamais de chemin fixe
+     * dans /data/local/tmp, qui appartient à `shell`), puis l'APK de l'appli est effacé aussitôt. Au délai de 180 s,
+     * pm est arrêté et on attend qu'il ait vraiment rendu la main avant de rendre le moteur ; sinon le moteur reste
+     * suspendu ([Failure.keepPortSuspended]) jusqu'au redémarrage.
+     */
     private fun installRoot(apk: File) {
-        val tmp = "/data/local/tmp/bae-maj.apk"
-        val out = "/data/local/tmp/bae-maj.log"
-        val copy = RootShell.run("cat '${apk.absolutePath}' > $tmp && chmod 644 $tmp && rm -f $out && echo ok", 60_000)
-        if (!copy.out.contains("ok")) throw Failure(tr("Copie de la mise à jour impossible : %s", copy.err.trim()))
-        log.write("maj", "installation (root) de ${apk.name}")
+        val dir = RootInstall.dir(ByteArray(8).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it.toInt() and 0xff) })
+        val copy = RootShell.run(RootInstall.copy(apk.absolutePath, dir), 60_000)
+        if (!copy.out.contains("ok")) {
+            RootShell.run(RootInstall.remove(dir), 10_000)
+            throw Failure(tr("Copie de la mise à jour impossible : %s", copy.err.trim()))
+        }
+        apk.delete()   // copié pour l'installation : plus rien à garder dans le cache de l'appli
+        log.write("maj", "installation (root) depuis $dir")
         // Lancée en arrière-plan : Android arrête Toque pendant l'installation, puis `am start` le relance.
         val launch = "am start -n ${context.packageName}/${MainActivity::class.java.name}"
-        RootShell.run("(pm install -r $tmp > $out 2>&1; sleep 1; $launch > /dev/null 2>&1; rm -f $tmp) < /dev/null > /dev/null 2>&1 &", 10_000)
-        val deadline = System.currentTimeMillis() + 180_000
-        while (System.currentTimeMillis() < deadline) {
-            try { Thread.sleep(2_000) } catch (_: InterruptedException) { return }
-            val result = RootShell.run("cat $out 2>/dev/null", 5_000).out.trim()
-            if (result.contains("Failure") || result.contains("Error")) {
-                log.write("maj", "échec : $result")
-                throw Failure(explain(result))
+        RootShell.run(RootInstall.start(dir, launch), 10_000)
+        val ended = watch(dir, 180_000)
+            ?: run {
+                log.write("maj", "pas de réponse de pm en 180 s : arrêt de pm")
+                RootShell.run(RootInstall.kill(dir), 10_000)
+                watch(dir, 30_000)
+            }
+            ?: run {
+                log.write("maj", "pm ne rend pas la main : moteur laissé suspendu jusqu'au redémarrage")
+                throw Failure(tr("L'installation ne répond pas. Redémarrez le robot puis réessayez."), keepPortSuspended = true)
+            }
+        // pm a rendu la main sans refus lisible : s'il a réussi, Android arrête Bae dans l'instant ; sinon, échec
+        RootShell.run(RootInstall.remove(dir), 10_000)
+        if (ended.contains("Success")) try { Thread.sleep(30_000) } catch (_: InterruptedException) {}
+        log.write("maj", "fin de pm sans redémarrage : $ended")
+        throw Failure(tr("L'installation ne répond pas. Redémarrez le robot puis réessayez."))
+    }
+
+    /**
+     * Suit le journal de pm (horloge monotone) : le journal quand pm a rendu la main, null au délai dépassé.
+     * Lève [Failure] si pm a refusé l'APK.
+     */
+    private fun watch(dir: String, ms: Long): String? {
+        val deadline = SystemClock.elapsedRealtime() + ms
+        while (SystemClock.elapsedRealtime() < deadline) {
+            try { Thread.sleep(2_000) } catch (_: InterruptedException) { return null }
+            val result = RootShell.run(RootInstall.read(dir), 5_000).out.trim()
+            when (RootInstall.state(result)) {
+                RootInstall.State.FAILED -> {
+                    RootShell.run(RootInstall.remove(dir), 10_000)
+                    log.write("maj", "échec : $result")
+                    throw Failure(explain(result))
+                }
+                RootInstall.State.ENDED -> return result
+                RootInstall.State.RUNNING -> {}
             }
         }
-        throw Failure(tr("L'installation ne répond pas. Redémarrez le robot puis réessayez."))
+        return null
     }
 
     private fun installSession(apk: File) {
@@ -151,6 +194,7 @@ class Updater(private val context: Context) {
                 apk.inputStream().use { it.copyTo(out) }
                 session.fsync(out)
             }
+            apk.delete()   // copié dans la session d'installation
             val intent = Intent(context, InstallResultReceiver::class.java)
             val pending = PendingIntent.getBroadcast(context, id, intent, PendingIntent.FLAG_UPDATE_CURRENT)
             log.write("maj", "installation (installateur Android) de ${apk.name}")

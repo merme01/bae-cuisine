@@ -124,7 +124,12 @@ object RecipeCleaner {
     private val TEMPS = setOf(0, 37, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100, 105, 110, 115, 120, 125, 130)
     private val RINCE = Regex("rincer [^.]*(à l['’]eau froide|sous l['’]eau froide)|laver le bol|bol (mixeur )?(propre|lavé|nettoyé et refroidi)", I)
 
-    fun safe(r: Recipe): Boolean {
+    /**
+     * [boardTemps] : degrés que la base pilotée tient (`BoardCodec.boardTemperaturesC`), pour une commande
+     * qui la vise — le réglage manuel du téléphone sur un Smart admet ainsi ses 40 °C. Par défaut la table
+     * du Connect, celle de toute recette enregistrée (une recette ne sait pas sur quel robot elle tournera).
+     */
+    fun safe(r: Recipe, boardTemps: Collection<Int> = TEMPS): Boolean {
         var hot = 0
         for (s in r.steps) {
             // bol vidé et rincé à l'eau froide (ou lavé) : il n'est plus chaud (le robot revérifie la vraie température avant un Turbo)
@@ -132,7 +137,7 @@ object RecipeCleaner {
             val m = s.machine ?: continue
             if (m.program == StepProgram.TURBO) { if (m.accessory == Accessory.WHISK || hot >= 60) return false; continue }
             if (m.seconds < 1) return false
-            if (m.tempC != 0 && m.tempC !in TEMPS) return false
+            if (m.tempC != 0 && m.tempC !in boardTemps) return false
             when (m.program) {
                 StepProgram.MANUAL -> {
                     if (m.speed < 1 || m.speed > 10) return false

@@ -22,6 +22,16 @@ function call(method, path, body, opt) {
     q.end(body === undefined ? undefined : JSON.stringify(body));
   });
 }
+// envoi brut (mise à jour) : en-têtes choisis, corps binaire ; la réponse peut arriver avant la fin de l'envoi (refus)
+function rawPost(path, headers, body) {
+  return new Promise((resolve) => {
+    const q = http.request({ host: "127.0.0.1", port: PORT, path, method: "POST", headers, agent: false }, (s) => {
+      let d = ""; s.on("data", (c) => (d += c)); s.on("end", () => { let j = null; try { j = JSON.parse(d); } catch (_) {} q.destroy(); resolve({ status: s.statusCode, body: j, raw: d }); });
+    });
+    q.on("error", (e) => resolve({ status: 0, error: e.message, raw: "" }));
+    q.end(body);
+  });
+}
 let pass = 0, fail = 0;
 function check(name, ok, detail) { if (ok) pass++; else fail++; console.log((ok ? "  OK   " : "  ÉCHEC ") + name + (ok || detail === undefined ? "" : "  → " + detail)); }
 
@@ -201,6 +211,33 @@ function check(name, ok, detail) { if (ok) pass++; else fail++; console.log((ok 
   r = await call("POST", "/api/logs", { level: "E", msg: "QA erreur téléphone", where: "test" }, T);
   const seen = (await call("GET", "/api/logs?min=E&q=QA%20erreur&max=1", undefined, T)).body;
   check("journal : une erreur remontée par le téléphone est notée", r.status === 200 && seen.entries.length === 1 && seen.entries[0].tag === "téléphone", JSON.stringify(seen && seen.entries));
+
+  console.log("Mise à jour envoyée depuis le PC");
+  const APK = "application/vnd.android.package-archive";
+  const zip = Buffer.concat([Buffer.from("PK\x03\x04"), require("crypto").randomBytes(300 * 1024)]);   // > 100 Ko : chemin à part
+  const auth = { Authorization: "Bearer " + token };
+  r = await rawPost("/api/update", { "Content-Type": APK, "Content-Length": zip.length }, zip);
+  check("mise à jour : appareil non appairé refusé (401)", r.status === 401, r.status);
+  r = await rawPost("/api/update", Object.assign({ "Content-Type": "application/octet-stream", "Content-Length": zip.length }, auth), zip);
+  check("mise à jour : type autre qu'APK refusé (415)", r.status === 415, r.status);
+  r = await rawPost("/api/update", Object.assign({ "Content-Type": APK, "Transfer-Encoding": "chunked" }, auth), zip);
+  check("mise à jour : envoi sans longueur refusé (411)", r.status === 411, r.status);
+  r = await rawPost("/api/update", Object.assign({ "Content-Type": APK, "Content-Length": 64 * 1024 * 1024 + 1 }, auth), Buffer.alloc(16));
+  check("mise à jour : plus de 64 Mo refusé (413)", r.status === 413, r.status);
+  r = await rawPost("/api/update", Object.assign({ "Content-Type": APK, "Content-Length": 1000 }, auth), Buffer.from("pas un apk".padEnd(1000, ".")));
+  check("mise à jour : fichier qui n'est pas un APK refusé (422)", r.status === 422 && /APK/.test(r.raw), r.status + " " + r.raw.slice(0, 80));
+  r = await rawPost("/api/update", Object.assign({ "Content-Type": APK, "Content-Length": zip.length }, auth), zip);
+  const sha = require("crypto").createHash("sha256").update(zip).digest("hex");
+  check("mise à jour : envoi correct en attente de confirmation sur le robot (202)", r.status === 202 && r.body && r.body.state === "waiting" && r.body.sha256 === sha, r.status + " " + r.raw.slice(0, 120));
+  r = await rawPost("/api/update", Object.assign({ "Content-Type": APK, "Content-Length": zip.length }, auth), zip);
+  check("mise à jour : un second envoi est refusé tant que le premier attend (409)", r.status === 409, r.status);
+  r = await call("GET", "/api/update");
+  check("mise à jour : état réservé aux appareils appairés (401)", r.status === 401, r.status);
+  r = await call("GET", "/api/update", undefined, T);
+  check("mise à jour : état « waiting » avec version, taille et délai", r.body && r.body.state === "waiting" && r.body.size === zip.length && r.body.expiresInMs > 0, r.raw.slice(0, 120));
+  await call("POST", "/api/sim", { action: "update", answer: "refuse" });   // « Refuser » sur l'écran (simulé) : rien n'est installé
+  r = await call("GET", "/api/update", undefined, T);
+  check("mise à jour : refusée sur le robot, la raison est visible", r.body && r.body.state === "refused" && /écran du robot/.test(r.body.reason || ""), r.raw.slice(0, 120));
 
   console.log("Appairage : blocage des essais");
   let blocked = false;

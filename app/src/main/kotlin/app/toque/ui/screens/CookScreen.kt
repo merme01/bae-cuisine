@@ -57,8 +57,6 @@ class CookScreen(a: MainActivity, private val recipe: Recipe, startStep: Int, pr
     private var launchedCount = 1
     /** Dernière phase de la série vue à l'écran (on ne suit que les changements de phase). */
     private var seenPhase = -1
-    /** « Mixer quand même » à chaud déjà accepté pendant cette recette : pas de nouvelle question. */
-    private var hotBlendOk = false
     /** Message fixe de l'étape (vérification, refus), réaffiché hors cuisson. */
     private var panelInfo = ""
 
@@ -336,7 +334,7 @@ class CookScreen(a: MainActivity, private val recipe: Recipe, startStep: Int, pr
         } else {
             line(Icon.Kind.CLOCK, tr("Durée"), Ui.duration(m.seconds))
             if (m.program == StepProgram.MANUAL) {
-                line(Icon.Kind.THERMO, tr("Température"), if (m.tempC > 0) "${Mcc.celsiusForLevel(m.temperatureLevel)} °C" else "—",
+                line(Icon.Kind.THERMO, tr("Température"), if (m.tempC > 0) "${m.boardCelsius(a.codec)} °C" else "—",
                     if (m.tempC > 0) Ui.tempColor(m.tempC) else Ui.TEXT2)
                 line(Icon.Kind.SPEED, tr("Vitesse"), "${m.speed}")
                 if (m.reverse) line(Icon.Kind.REVERSE, tr("Sens"), tr("Inverse"), Ui.COOL)
@@ -376,7 +374,7 @@ class CookScreen(a: MainActivity, private val recipe: Recipe, startStep: Int, pr
         panelState?.text = panelInfo
         if (m.program == StepProgram.TURBO) {
             val t = HoldButton(c, tr("Maintenir pour Turbo"), onDown = {
-                a.machine.turboDown(m.accessory) { v -> if (!v.ok) a.refusal(v) }
+                a.turboPress(m.accessory)
             }, onUp = { a.machine.turboUp() })
             turboBtn = t
             startBtn = t
@@ -399,13 +397,18 @@ class CookScreen(a: MainActivity, private val recipe: Recipe, startStep: Int, pr
         val m = recipe.steps[first].machine ?: return
         val left = if (first == resumeStep) resumeMs else 0
         val series = if (left > 0) null else series(first)
-        val whole = series ?: m.toJob(tr("Étape %d · %s", first + 1, recipe.title), hotBlendConfirmed = hotBlendOk) ?: return
+        // Aucun accord « contenu chaud » d'avance (COOK-N1) : chaque lancement le demande pour **son**
+        // geste, par la question de `MainActivity.startJob`, et la réponse ne vaut que pour ce programme-là.
+        // Un drapeau gardé pour tout l'écran faisait d'un « Mixer quand même » à l'étape 3 l'accord d'un
+        // mixage à l'étape 9, après une nouvelle chauffe ; le contrôleur, lui, efface l'accord dès qu'une
+        // chauffe part, si bien qu'une série « cuire puis mixer » redemande avant le mixage.
+        val whole = series ?: m.toJob(tr("Étape %d · %s", first + 1, recipe.title), codec = a.codec) ?: return
         // reprise : seulement le temps qui restait
         val job = if (left <= 0 || left >= whole.totalMs) whole else whole.copy(totalMs = left, phases = if (whole.cyclic) whole.phases else whole.phases.map { it.copy(durationMs = left) })
         val count = series?.phases?.size ?: 1
         remember(first)
         a.liveCook = this
-        a.startJob(job, onHotConfirmed = { hotBlendOk = true }) { v ->
+        a.startJob(job) { v ->
             if (v.ok) {
                 resumeMs = 0
                 launchedStep = first
@@ -426,7 +429,7 @@ class CookScreen(a: MainActivity, private val recipe: Recipe, startStep: Int, pr
         if (n == 0) return null
         val machines = (first..first + n).map { recipe.steps[it].machine ?: return null }
         if (machines.any { it.program != StepProgram.MANUAL || it.accessory != machines[0].accessory }) return null
-        val phases = machines.map { it.toJob("", hotBlendOk)?.phases?.singleOrNull() ?: return null }
+        val phases = machines.map { it.toJob("", codec = a.codec)?.phases?.singleOrNull() ?: return null }
         val spec = JobSpec(
             kind = JobKind.MANUAL,
             label = tr("Étapes %d à %d · %s", first + 1, first + n + 1, recipe.title),
@@ -434,9 +437,8 @@ class CookScreen(a: MainActivity, private val recipe: Recipe, startStep: Int, pr
             totalMs = phases.sumOf { it.durationMs },
             cyclic = false,
             accessory = machines[0].accessory,
-            hotBlendConfirmed = hotBlendOk,
         )
-        return spec.takeIf { SafetyPolicy.checkJob(it, null).isEmpty() }
+        return spec.takeIf { SafetyPolicy.checkJob(it, a.snapshot.heat, a.codec).isEmpty() }
     }
 
     /**
@@ -458,13 +460,32 @@ class CookScreen(a: MainActivity, private val recipe: Recipe, startStep: Int, pr
         return n
     }
 
+    /**
+     * La tare d'une étape pesée. **Ni confirmation ni avertissement** : dans une recette, la tare est le
+     * geste attendu, et elle ne coûte plus rien.
+     *
+     * Elle avertissait, jusqu'ici, que les deux pesées du bol vide seraient à refaire — c'était vrai tant
+     * que la tare partait à la carte, qui déplaçait son zéro et forçait le contrôleur à déclasser ses
+     * références. « Zéro » est désormais un décalage logiciel qui ne touche à rien
+     * (`MachineController.tareOffsetG`) : l'avertissement était devenu un mensonge, et il part avec la
+     * cause.
+     */
+    private fun tare() {
+        a.machine.tare()
+    }
+
     override fun onSnapshot(s: Snapshot) {
         val w = recipe.steps.getOrNull(index)?.weigh
         if (w != null) {
+            // Poids net inconnu (balance qui pèse brut, bol vide jamais pesé) : on n'affiche pas un chiffre
+            // qu'on ne connaît pas. L'étape avance quand même, son suivi ne travaille que sur des écarts.
+            // `tareWaiting` : une remise à zéro demandée et pas encore tranchée. Tant qu'elle ne l'est pas,
+            // aucun chiffre n'est acquis — ni l'ancien, ni le zéro — et l'écran écrit « — ».
+            val known = s.hasSample && s.weightKnown && !s.tareWaiting
             val g = app.toque.ui.BowlScale.grams
-            weighValue.text = if (s.hasSample) "$g g" else "—"
-            weighBar.progress = if (w.grams > 0) g.toFloat() / w.grams else 0f
-            weighBar.color = if (g > w.grams * 1.05f) Ui.WARN else if (g >= w.grams * 0.95f) Ui.OK else Ui.COOL
+            weighValue.text = if (known) "$g g" else "—"
+            weighBar.progress = if (known && w.grams > 0) g.toFloat() / w.grams else 0f
+            weighBar.color = if (!known) Ui.COOL else if (g > w.grams * 1.05f) Ui.WARN else if (g >= w.grams * 0.95f) Ui.OK else Ui.COOL
         }
         val running = launchedStep >= 0 && s.jobActive
         if (running && launchedCount > 1 && s.phaseIndex != seenPhase &&
@@ -521,7 +542,9 @@ class CookScreen(a: MainActivity, private val recipe: Recipe, startStep: Int, pr
             launchedCount = 1
             if (index != finished) go(finished)
             // Étapes non réunissables en un programme (vapeur puis réglage…) : la suivante part seule.
-            val chain = a.prefs.chainSteps && continues(finished + 1)
+            // Jamais après un Stop (relecture du 29/12) : une fin sur Stop pendant « Arrêt du moteur… »
+            // compte l'étape comme faite, mais n'en lance aucune autre.
+            val chain = !e.byStop && a.prefs.chainSteps && continues(finished + 1)
             view.postDelayed({
                 if (index == finished) {
                     a.machine.clearFinished()

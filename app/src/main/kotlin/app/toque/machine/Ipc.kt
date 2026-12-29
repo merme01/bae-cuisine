@@ -31,6 +31,13 @@ object Ipc {
     const val SUSPEND_PORT = 21
     const val RESUME_PORT = 22
     const val SIM = 23
+    const val CALIBRATE_SCALE = 24
+    const val CALIBRATE_SCALE_COVERED = 25
+    /**
+     * Déclarer que le bol ne contient rien de chaud : le seul geste qui lève la présomption de contenu
+     * chaud sur une base dont la température n'est pas exploitable (cf. `MachineController`).
+     */
+    const val DECLARE_NOT_HOT = 26
 
     /** Clé de la langue de l'interface, jointe à chaque commande. */
     const val LANG = "lang"

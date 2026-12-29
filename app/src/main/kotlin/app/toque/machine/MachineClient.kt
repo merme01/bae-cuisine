@@ -24,6 +24,15 @@ import app.toque.startForegroundServiceSafely
 
 /** Côté interface : liaison avec [MachineService]. Tous les rappels arrivent sur le fil principal. */
 class MachineClient(private val context: Context) {
+    companion object {
+        /**
+         * Code du refus « la base ne répond pas » (pas de réponse du service en 5 s) : la commande peut encore être
+         * exécutée plus tard. Après un suspendPort refusé ainsi, l'appelant envoie resumePort pour ne pas laisser le
+         * moteur sans liaison.
+         */
+        const val TIMEOUT = "timeout"
+    }
+
     var snapshot = Snapshot()
         private set
     val connected: Boolean get() = service != null
@@ -45,7 +54,7 @@ class MachineClient(private val context: Context) {
             Ipc.EVENT -> {
                 val type = try { EventType.valueOf(msg.data.getString("type") ?: "") } catch (_: Exception) { null }
                 if (type != null) {
-                    val e = MachineEvent(type, msg.data.getString("message") ?: "")
+                    val e = MachineEvent(type, msg.data.getString("message") ?: "", msg.data.getBoolean("byStop", false))
                     for (l in ArrayList(eventListeners)) l(e)
                 }
             }
@@ -103,7 +112,7 @@ class MachineClient(private val context: Context) {
         if (cb != null) {
             pending[id] = cb
             main.postDelayed({
-                pending.remove(id)?.invoke(Verdict.refuse("timeout", tr("La base ne répond pas")))
+                pending.remove(id)?.invoke(Verdict.refuse(TIMEOUT, tr("La base ne répond pas")))
             }, 5_000)
         }
         val m = Message.obtain(null, what, id, 0)
@@ -127,9 +136,20 @@ class MachineClient(private val context: Context) {
         app.toque.ui.BowlScale.reset()
         sendRaw(Ipc.TARE, null, null)
     }
+    /** Pèse le bol vide, couvercle retiré : première des deux références (cf. MachineController). */
+    fun calibrateScale(cb: (Verdict) -> Unit) = sendRaw(Ipc.CALIBRATE_SCALE, null, cb)
+
+    /** La seconde, couvercle posé : c'est dans cette position que le robot chauffe. */
+    fun calibrateScaleCovered(cb: (Verdict) -> Unit) = sendRaw(Ipc.CALIBRATE_SCALE_COVERED, null, cb)
+    /**
+     * Déclare que le bol ne contient rien de chaud. Ni la sonde ni la balance de cette base ne savent le
+     * dire : c'est la personne qui a regardé dans le bol, et elle seule, qui lève la présomption.
+     */
+    fun declareNotHot(cb: (Verdict) -> Unit) = sendRaw(Ipc.DECLARE_NOT_HOT, null, cb)
+
     fun acknowledge(cb: (Verdict) -> Unit) = sendRaw(Ipc.ACK_FAULT, null, cb)
-    fun turboDown(accessory: Accessory, cb: (Verdict) -> Unit) =
-        sendRaw(Ipc.TURBO_DOWN, Bundle().apply { putString("accessory", accessory.name) }, cb)
+    fun turboDown(accessory: Accessory, confirmedHot: Boolean = false, cb: (Verdict) -> Unit) =
+        sendRaw(Ipc.TURBO_DOWN, Bundle().apply { putString("accessory", accessory.name); putBoolean("hot", confirmedHot) }, cb)
     fun turboUp() = sendRaw(Ipc.TURBO_UP, null, null)
     fun reconfigure(cb: (Verdict) -> Unit) = sendRaw(Ipc.RECONFIGURE, null, cb)
     fun suspendPort(cb: (Verdict) -> Unit) = sendRaw(Ipc.SUSPEND_PORT, null, cb)
