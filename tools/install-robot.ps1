@@ -21,6 +21,12 @@ if ($Ip -ne "") {
     if ($Serial -eq "") { $Serial = "${Ip}:5555" }
 }
 # Always one target: with the robot seen over USB and Wi-Fi, or a phone plugged in, adb would refuse.
+# Without -Ip/-Serial, the only adb device ready; several: refuse rather than pick one.
+if ($Serial -eq "") {
+    $ready = @((& { $ErrorActionPreference = "Continue"; & $adb devices 2>$null }) | Where-Object { $_ -match "^(\S+)\tdevice\s*$" } | ForEach-Object { ($_ -split "\t")[0] })
+    if ($ready.Count -gt 1) { Write-Host ("FAILED: several adb devices are connected (" + ($ready -join ", ") + "): name the robot with -Ip <IP> or -Serial <serial>."); exit 1 }
+    if ($ready.Count -eq 1) { $Serial = $ready[0] }
+}
 $target = @()
 if ($Serial -ne "") { $target = @("-s", $Serial) }
 
