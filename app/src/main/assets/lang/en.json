@@ -1465,5 +1465,8 @@
   "la base ne répond plus": "the motor base no longer answers",
   "Pas de mesure de la base : vérifie la liaison avant de remettre la balance à zéro": "No reading from the base: check the link before zeroing the scale",
   "Pose le bol avant de remettre la balance à zéro": "Put the bowl in place before zeroing the scale",
-  "Poids inconnu : d'ici je ne peux pas voir si le bol est vide. Sur le robot, Robot › Entretien › « Peser le bol vide », puis réessaie.": "Weight unknown: from here I cannot see whether the bowl is empty. On the robot, go to Robot › Maintenance › “Weigh the empty bowl”, then try again."
+  "Poids inconnu : d'ici je ne peux pas voir si le bol est vide. Sur le robot, Robot › Entretien › « Peser le bol vide », puis réessaie.": "Weight unknown: from here I cannot see whether the bowl is empty. On the robot, go to Robot › Maintenance › “Weigh the empty bowl”, then try again.",
+  "La lame ralentit encore : réessaie dans 2 secondes": "The blade is still slowing down: try again in 2 seconds",
+  "La base moteur ne répond pas : réessaie dans un instant": "The motor base is not responding: try again in a moment",
+  "Accord noté : maintiens de nouveau Turbo pour le lancer.": "Consent noted: hold Turbo again to start it."
 }

@@ -1465,5 +1465,8 @@
   "la base ne répond plus": "die Platine antwortet nicht mehr",
   "Pas de mesure de la base : vérifie la liaison avant de remettre la balance à zéro": "Keine Messung von der Platine: Prüfe die Verbindung, bevor du die Waage auf null zurücksetzt",
   "Pose le bol avant de remettre la balance à zéro": "Setze den Topf ein, bevor du die Waage auf null zurücksetzt",
-  "Poids inconnu : d'ici je ne peux pas voir si le bol est vide. Sur le robot, Robot › Entretien › « Peser le bol vide », puis réessaie.": "Gewicht unbekannt: Von hier aus kann ich nicht sehen, ob die Schüssel leer ist. Am Gerät: Roboter › Wartung › „Leere Schüssel wiegen“, dann erneut versuchen."
+  "Poids inconnu : d'ici je ne peux pas voir si le bol est vide. Sur le robot, Robot › Entretien › « Peser le bol vide », puis réessaie.": "Gewicht unbekannt: Von hier aus kann ich nicht sehen, ob die Schüssel leer ist. Am Gerät: Roboter › Wartung › „Leere Schüssel wiegen“, dann erneut versuchen.",
+  "La lame ralentit encore : réessaie dans 2 secondes": "Das Messer läuft noch aus: Versuche es in 2 Sekunden erneut",
+  "La base moteur ne répond pas : réessaie dans un instant": "Die Motorbasis antwortet nicht: Versuche es gleich noch einmal",
+  "Accord noté : maintiens de nouveau Turbo pour le lancer.": "Zustimmung gespeichert: Halte Turbo erneut gedrückt, um ihn zu starten."
 }
