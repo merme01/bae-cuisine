@@ -2,6 +2,7 @@ package app.toque.core.recipes
 
 import app.toque.core.cook.BowlLoad
 import app.toque.core.cook.Norm
+import app.toque.core.cook.Quantity
 import app.toque.core.machine.Accessory
 
 /**
@@ -40,16 +41,10 @@ object RecipeCleaner {
             QTE_NOM.find(it.name)?.let { q -> it = it.copy(qty = q.groupValues[1].trim(), unit = q.groupValues[2], name = q.groupValues[3].trim()) }
         }
         // « 1 000 » -> 1000 ; « ½ », « 1 ½ », « 1 1/2 » -> 0.5, 1.5 : lisibles par la mise à l'échelle des portions et les courses
+        // (lecture commune : Quantity ; « 1 1/0 » reste tel quel au lieu de devenir Infinity)
         val q0 = it.qty.trim()
         var qty = MILLIERS.replace(q0, "$1")
-        FRACTION.matchEntire(qty)?.let { m ->
-            val f = when (m.groupValues[2]) { "½" -> 0.5; "¼" -> 0.25; else -> 0.75 }
-            qty = BowlLoad.jsNumber((m.groupValues[1].toIntOrNull() ?: 0) + f)
-        }
-        FRACTION2.matchEntire(qty)?.let { m ->
-            val d = m.groupValues[3].toDouble()
-            qty = BowlLoad.jsNumber(m.groupValues[1].toDouble() + m.groupValues[2].toDouble() / d)
-        }
+        if (FRACTION.matches(qty) || FRACTION2.matches(qty)) Quantity.parse(qty)?.let { a -> qty = BowlLoad.jsNumber(a.low) }
         return if (qty == q0) it else it.copy(qty = qty)
     }
 

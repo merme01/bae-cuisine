@@ -85,22 +85,26 @@ class ValueCard(c: Context, label: String, icon: Icon.Kind) : LinearLayout(c) {
          */
         fun repeatOnHold(v: View, enabled: () -> Boolean = { true }, action: () -> Unit) {
             var count = 0
+            // UI-B6 : le fil principal, pas la vue. Sur Android 7+ un postDelayed sur une vue détachée est mis en
+            // attente jusqu'à son rattachement au lieu d'être exécuté ; ici la boucle s'arrête d'elle-même
+            // (bouton relâché, 40 répétitions), où qu'en soit la vue.
+            val h = android.os.Handler(android.os.Looper.getMainLooper())
             val r = object : Runnable {
                 override fun run() {
-                    if (!v.isPressed || !enabled() || count >= 40) return
+                    if (!v.isPressed || !v.isAttachedToWindow || !enabled() || count >= 40) return
                     count++
                     action()
-                    v.postDelayed(this, 110)
+                    h.postDelayed(this, 110)
                 }
             }
-            v.setOnTouchListener { view, e ->
+            v.setOnTouchListener { _, e ->
                 when (e.action) {
                     MotionEvent.ACTION_DOWN -> {
                         count = 0
-                        view.removeCallbacks(r)
-                        view.postDelayed(r, 450)
+                        h.removeCallbacks(r)
+                        h.postDelayed(r, 450)
                     }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> view.removeCallbacks(r)
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> h.removeCallbacks(r)
                 }
                 false
             }

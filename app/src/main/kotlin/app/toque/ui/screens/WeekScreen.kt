@@ -208,21 +208,14 @@ class WeekScreen(a: MainActivity) : Screen(a) {
         return row
     }
 
-    private val tick = object : Runnable {
-        override fun run() {
-            refresh()
-            view.postDelayed(this, 2_000)
-        }
-    }
-
     override fun onShow() {
-        view.removeCallbacks(tick)
+        stopTicking()
         refresh(true)
-        view.postDelayed(tick, 2_000)
+        startTicking(2_000) { refresh() }
     }
 
     override fun onHide() {
-        view.removeCallbacks(tick)
+        stopTicking()
     }
 
     private companion object {

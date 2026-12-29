@@ -36,6 +36,11 @@ class RecipeScreen(a: MainActivity, private val recipe: Recipe, plan: app.toque.
     private lateinit var favIcon: Icon
     private lateinit var favLabel: TextView
 
+    /** Écran quitté : la feuille de contrôle cesse de se rafraîchir. */
+    override fun onHide() {
+        stopTicking()
+    }
+
     override fun build(): View {
         val root = Ui.horizontal(c, Gravity.TOP)
         root.setPadding(Ui.u(20), Ui.u(4), Ui.u(20), Ui.u(14))
@@ -339,14 +344,10 @@ class RecipeScreen(a: MainActivity, private val recipe: Recipe, plan: app.toque.
         }
         draw()
         a.showOverlay(card, 560)
-        val live = object : Runnable {
-            override fun run() {
-                if (card.parent == null) return
-                draw()
-                card.postDelayed(this, 300)
-            }
+        // UI-B6 : boucle de l'écran (startTicking), arrêtée quand la feuille est refermée ou l'écran quitté
+        startTicking(300) {
+            if (card.parent == null) stopTicking() else draw()
         }
-        card.postDelayed(live, 300)
     }
 
     // ------------------------------------------------------------------ avis

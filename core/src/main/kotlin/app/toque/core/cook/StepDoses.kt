@@ -1,10 +1,8 @@
 package app.toque.core.cook
 
-import app.toque.core.i18n.I18n
 import app.toque.core.i18n.tr
 import app.toque.core.recipes.Ingredient
 import app.toque.core.recipes.Recipe
-import java.util.Locale
 
 /** Doses à rappeler à chaque étape : les ingrédients nommés dans son texte, avec leur quantité. */
 object StepDoses {
@@ -87,14 +85,5 @@ object StepDoses {
         return false
     }
 
-    private val NUMBER = Regex("^(\\d+(?:[.,]\\d+)?)$")
-
-    private fun quantity(i: Ingredient, scale: Double): String {
-        val n = NUMBER.find(i.qty.trim())?.groupValues?.get(1)?.replace(',', '.')?.toDoubleOrNull()
-        val q = if (scale == 1.0 || n == null) i.qty.trim() else {
-            val v = n * scale
-            if (v >= 20 || v == Math.floor(v)) Math.round(v).toString() else String.format(I18n.locale, "%.1f", v).removeSuffix(",0").removeSuffix(".0")
-        }
-        return (q + " " + i.unit.trim()).trim()
-    }
+    private fun quantity(i: Ingredient, scale: Double): String = (Quantity.scale(i.qty, scale) + " " + i.unit.trim()).trim()
 }

@@ -42,6 +42,23 @@ abstract class Screen(val a: MainActivity) {
     /** Élément encadré en premier au bouton (sinon le premier de l'écran). */
     open fun knobStart(): View? = null
     open fun canLeave(): Boolean = true
+
+    private val ticker = Ticker({ r, ms -> mainHandler.postDelayed(r, ms) }, { r -> mainHandler.removeCallbacks(r) })
+
+    /**
+     * Rafraîchissement périodique de l'écran (UI-B13) : à lancer dans [onShow], à arrêter par [stopTicking]
+     * dans [onHide]. La boucle ne survit pas à un [stopTicking] fait pendant son propre tour (UI-M1) et se
+     * met en pause tant que l'appli est cachée (UI-M2).
+     */
+    protected fun startTicking(every: Long, firstAfter: Long = every, body: () -> Unit) = ticker.start(every, firstAfter, body)
+    protected fun stopTicking() = ticker.stop()
+    /** Appli cachée / revenue (onStop / onStart de l'activité). */
+    fun pauseTicking() = ticker.pause()
+    fun resumeTicking() = ticker.resume()
+
+    private companion object {
+        val mainHandler = Handler(Looper.getMainLooper())
+    }
 }
 
 /** Barre supérieure : retour, titre, état de la base, heure. */
