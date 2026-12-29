@@ -19,14 +19,20 @@
 
 BAE=app.toque
 ALIVE=/data/data/$BAE/files/bae-alive
+# Interface crashes in a row, counted by Bae itself (app.toque.CrashStreak): first line = the count.
+CRASHES=/data/data/$BAE/files/bae-crashes
 GUARD=/data/adb/service.d/bae-home.sh
 # The net is written NEXT to its place, then renamed: written in place (`cat > $GUARD`), a power cut
 # right after the switch could leave Bae as the home app above an empty file, a write failing on a full
 # /data lost the previous net, and a net rewritten while it runs reads the new text at its old offset.
 # Outside service.d, so that Magisk never runs a half-written copy.
 GUARD_NEW=/data/adb/bae-home.sh.new
-# Line that only a COMPLETE, current net contains (Bae reads it back the same way).
-GUARD_MARK=mResumedActivity
+# Pid of the net that is running, written by the net itself; checked against /proc before any kill.
+PIDF=/data/adb/bae-home.pid
+# Line that only a COMPLETE, current net contains (Bae reads it back the same way). It sits at the
+# end of the net, in the crash watch: an older net (no crash watch) or a truncated one lacks it, and
+# Bae replaces it at its next launch (HomeScreenSetting.repairGuard).
+GUARD_MARK=BAE_HOME_V3
 
 T="$1"
 F="$2"
@@ -34,6 +40,17 @@ if [ -z "$T" ]; then
   echo "set-home.sh: missing the home target. Nothing was changed."
   exit 2
 fi
+# Stops the net that is running now, if any. The pid comes from a file: it is only killed if /proc says
+# that process really is the net (a pid can be reused by anything once the net is gone).
+stop_running_net() {
+  [ -f "$PIDF" ] || return 0
+  OLD=$(cat "$PIDF" 2>/dev/null)
+  case "$OLD" in
+    ''|*[!0-9]*) ;;
+    *) if [ -r "/proc/$OLD/cmdline" ] && grep -q bae-home "/proc/$OLD/cmdline" 2>/dev/null; then kill "$OLD" 2>/dev/null; fi ;;
+  esac
+  rm -f "$PIDF"
+}
 P=${T%%/*}
 # `pm path` is judged by its OUTPUT, not its exit code: some Android builds exit 0 for a package that
 # is not installed. A false "installed" here would set a home app that does not exist.
@@ -71,9 +88,35 @@ if [ "$P" = "$BAE" ]; then
   cat > "$GUARD_NEW" <<EOF
 #!/system/bin/sh
 # Written by tools/robot/set-home.sh. Delete this file to drop the net (and set the home back first).
+# At boot Magisk runs it with no argument: start-up check, then crash watch. 'sh bae-home.sh now' is
+# set-home.sh starting it at once, Bae being up: crash watch only, until the next boot.
 FALLBACK='$F'
 ALIVE='$ALIVE'
-LOG=/data/local/tmp/bae-home.log
+CRASHES='$CRASHES'
+GUARD='$GUARD'
+PIDF='$PIDF'
+# Interface crashes in a row (no healthy life in between, counted by Bae itself) after which the
+# home is given back. Bae shows its own way out from 2 on; 3 means that way out did not help.
+LIMIT=3
+# /data/adb belongs to root alone: no symbolic link can be planted there by the adb shell user,
+# unlike /data/local/tmp.
+LOG=/data/adb/bae-home.log
+note() { echo "\$(date): \$1" >> "\$LOG"; }
+crashes() {
+  n=0
+  [ -f "\$CRASHES" ] && read -r n < "\$CRASHES"
+  case "\$n" in ''|*[!0-9]*) n=0 ;; esac
+  echo "\$n"
+}
+give_back() {
+  note "\$1; home given back to \$FALLBACK"
+  cmd package set-home-activity "\$FALLBACK"
+  am start -a android.intent.action.MAIN -c android.intent.category.HOME
+  exit 0
+}
+echo \$\$ > "\$PIDF"
+trap '' HUP
+if [ "\$1" != "now" ]; then
 rm -f "\$ALIVE"
 while [ "\$(getprop sys.boot_completed)" != "1" ]; do sleep 1; done
 # ADB over Wi-Fi is the only way back into a robot stuck on a full-screen app: make sure it is up
@@ -85,29 +128,40 @@ if [ "\$(getprop service.adb.tcp.port)" != "5555" ]; then
   if [ "\$(getprop ro.adb.secure)" = "1" ]; then
     setprop service.adb.tcp.port 5555
     stop adbd; start adbd
-    echo "\$(date): adb over Wi-Fi re-enabled on 5555" >> "\$LOG"
+    note "adb over Wi-Fi re-enabled on 5555"
   else
-    echo "\$(date): ro.adb.secure is not 1: adb over Wi-Fi NOT enabled" >> "\$LOG"
+    note "ro.adb.secure is not 1: adb over Wi-Fi NOT enabled"
   fi
 fi
 i=0
 while [ \$i -lt 24 ]; do
-  if [ -f "\$ALIVE" ]; then exit 0; fi
+  if [ -f "\$ALIVE" ]; then break; fi
+  if [ "\$(crashes)" -ge \$LIMIT ]; then give_back "Bae crashed \$(crashes) times in a row while starting"; fi
   sleep 5
   i=\$((i+1))
 done
-# No token after 2 min. That is NOT enough to call Bae broken: the token is written once, from
-# onResume, and this script deleted it a few moments before Bae possibly resumed (service.d and the
-# home launch are roughly concurrent), so a working Bae can have lost it. Android itself says who is
-# on screen: if Bae is the resumed activity, it is alive and nothing is given back. This is the only
-# check that tells a slow start-up (first boot after an update, dexopt) from a broken one.
-if dumpsys activity activities 2>/dev/null | grep mResumedActivity | grep -q app.toque; then
-  echo "\$(date): no token, but Bae is the activity on screen: left as the home app" >> "\$LOG"
-  exit 0
+# No token after 2 min. That is NOT enough to call Bae broken: the token is written after Bae has
+# been on screen for a while, and this script deleted it a few moments before Bae possibly resumed
+# (service.d and the home launch are roughly concurrent). Android itself says who is on screen: if
+# Bae is the resumed activity, it is alive and nothing is given back. This is the only check that
+# tells a slow start-up (first boot after an update, dexopt) from a broken one.
+if [ ! -f "\$ALIVE" ]; then
+  if dumpsys activity activities 2>/dev/null | grep mResumedActivity | grep -q app.toque; then
+    note "no token, but Bae is the activity on screen: left as the home app"
+  else
+    give_back "Bae neither wrote its token nor is on screen after 2 min"
+  fi
 fi
-echo "\$(date): Bae neither wrote its token nor is on screen after 2 min; home given back to \$FALLBACK" >> "\$LOG"
-cmd package set-home-activity "\$FALLBACK"
-am start -a android.intent.action.MAIN -c android.intent.category.HOME
+fi
+# Being on screen once does not make Bae usable: a Bae that crashes again and again after its first
+# screen (a bad update, a damaged preference, a screen that always crashes) would otherwise keep
+# the robot to itself, relaunched as the home app after every crash. So the net stays, for as long
+# as it is installed, and hands the home back when Bae reports too many crashes in a row.
+while [ -f "\$GUARD" ]; do
+  if [ "\$(crashes)" -ge \$LIMIT ]; then give_back "Bae crashed \$(crashes) times in a row"; fi
+  sleep 10
+done
+# BAE_HOME_V3: last line. Only a complete, current net holds it; Bae and set-home.sh look for it.
 EOF
   chmod 755 "$GUARD_NEW"
   # Not just "the file is there": a truncated or empty copy (/data full, cat > interrupted) would
@@ -173,8 +227,14 @@ if [ "$P" = "$BAE" ]; then
     esac
     exit 2
   fi
+  # The net otherwise only starts at the next boot: until then a Bae crashing in a loop would keep the
+  # robot. Started now, in crash-watch mode (Bae is up: it is the one asking), in place of any copy
+  # already running.
+  stop_running_net
+  sh "$GUARD" now </dev/null >/dev/null 2>&1 &
   echo "Bae is the home app ($R), with the anti-lockout net (fallback: $F)."
 else
+  stop_running_net
   rm -f "$GUARD"
   rm -f "$ALIVE"
   echo "Home app: $R."

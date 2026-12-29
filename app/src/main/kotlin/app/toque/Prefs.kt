@@ -300,12 +300,6 @@ class Prefs(context: Context) {
             p.edit().putInt("knobPress", v).commit()
         }
 
-    var lastCrashMs: Long
-        get() = p.getLong("lastCrashMs", 0)
-        set(v) {
-            p.edit().putLong("lastCrashMs", v).commit()
-        }
-
     /** Minuteur de cuisine : lancé à / fin à (horloge `elapsedRealtime`), et sa durée (UI-N1). */
     var timerStartAt: Long
         get() = p.getLong("timerStartAt", 0)

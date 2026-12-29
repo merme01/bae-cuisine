@@ -17,7 +17,9 @@ import java.io.File
  *
  * Le filet anti-enfermement est posé par `tools/robot/set-home.sh` : un script de démarrage Magisk,
  * indépendant de Bae, qui rend l'accueil à l'appli d'origine si Bae n'a ni écrit son témoin ni été
- * l'activité à l'écran deux minutes après un démarrage. [markAlive] est ce que Bae lui répond.
+ * l'activité à l'écran deux minutes après un démarrage, puis tant qu'il est installé, si Bae compte trois
+ * plantages à la suite (`app.toque.CrashStreak`, fichier `bae-crashes`). [markAlive] est ce que Bae lui
+ * répond, après `CrashStreak.ALIVE_AFTER_MS` d'écran.
  *
  * **Le script est lancé en root** : il ne vient donc pas de `/data/local/tmp`, qui appartient à
  * l'utilisateur `shell` et où un chemin fixe peut être remplacé d'avance par un lien symbolique
@@ -40,12 +42,12 @@ object HomeScreenSetting {
 
     /**
      * Ligne que seul un filet **complet et à jour** contient — la même que `GUARD_MARK` dans
-     * `set-home.sh`. On ne se contente pas de l'existence du fichier : un `bae-home.sh` tronqué ou
-     * vide (`/data` plein, `cat >` interrompu) se présenterait comme un filet et ne rattraperait
-     * rien. Comme c'est la ligne qui distingue une Bae lente d'une Bae cassée, la trouver prouve
-     * aussi que le filet installé est cette version-ci du script, pas une ancienne oubliée.
+     * `set-home.sh`, dernière ligne du filet, dans sa surveillance des plantages. On ne se contente pas
+     * de l'existence du fichier : un `bae-home.sh` tronqué ou vide se présenterait comme un filet et ne
+     * rattraperait rien. Un filet d'une version précédente (sans surveillance des plantages) ne l'a pas
+     * non plus : [repairGuard] le remplace au lancement suivant.
      */
-    private const val GUARD_MARK = "mResumedActivity"
+    private const val GUARD_MARK = "BAE_HOME_V3"
 
     /** Bae a affiché son écran : le filet anti-enfermement n'a pas à rendre l'accueil. */
     fun markAlive(context: Context) {

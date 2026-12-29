@@ -31,4 +31,16 @@ class SetHomeScriptTest {
         val failed = script.substring(script.indexOf("A switch to Bae that reads the STOCK app back"))
         assertTrue(failed.contains("\"\$F_PKG\"|\"\$F_PKG\"/*) rm -f \"\$GUARD\""))
     }
+
+    @Test fun theNetWatchesCrashesForAsLongAsItIsInstalledAndEndsWithItsMark() {
+        val net = script.substring(script.indexOf("cat > \"\$GUARD_NEW\" <<EOF"), script.indexOf("\nEOF\n"))
+        assertTrue(net.contains("LIMIT=3"))
+        assertTrue(net.contains("while [ -f \"\\\$GUARD\" ]; do"))
+        assertTrue("dernière ligne : la marque", net.trimEnd().lines().last().startsWith("# BAE_HOME_V3"))
+        assertTrue(script.contains("GUARD_MARK=BAE_HOME_V3"))
+        // lancé tout de suite après une bascule réussie, et arrêté (pid vérifié par /proc) quand on rend l'accueil
+        val ok = script.indexOf("sh \"\$GUARD\" now")
+        assertTrue(ok > script.indexOf("cmd package set-home-activity \"\$T\""))
+        assertTrue(script.contains("grep -q bae-home \"/proc/\$OLD/cmdline\""))
+    }
 }

@@ -15,6 +15,7 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import app.toque.CrashStreak
 import app.toque.ui.screens.CookScreen
 import app.toque.Sessions
 import app.toque.Prefs
@@ -134,7 +135,7 @@ class MainActivity : Activity() {
             reopenSettings = false
             push(SettingsScreen(this))
         } else if (savedInstanceState == null && !donationShown &&
-            System.currentTimeMillis() - prefs.lastCrashMs > 15_000 && !prefs.vendorSession
+            app.crashes.count == 0 && !prefs.vendorSession
         ) {
             // une fois par démarrage de l'interface : pas après un changement de langue, ni après une relance sur crash,
             // ni au retour de l'appli d'origine (stateNotNeeded : savedInstanceState est toujours null)
@@ -207,9 +208,13 @@ class MainActivity : Activity() {
         immersive()
         prefs.returnBubble = false
         ReturnBubble.stop(this)
-        // Bae a affiché son écran : le filet anti-enfermement (bae-home.sh) n'a pas à rendre l'accueil
-        // à l'appli d'origine. C'est la seule preuve qu'il accepte, et elle ne vaut que depuis l'écran.
-        HomeScreenSetting.markAlive(this)
+        // Afficher son écran une fois ne prouve pas qu'on est utilisable : le témoin du filet anti-enfermement
+        // (bae-home.sh) n'est écrit qu'après ALIVE_AFTER_MS d'écran, et le compteur de plantages n'est remis à
+        // zéro qu'après HEALTHY_AFTER_MS sans plantage. Une Bae qui plante à chaque écran n'y arrive jamais.
+        main.removeCallbacks(aliveMark)
+        main.removeCallbacks(healthyMark)
+        main.postDelayed(aliveMark, CrashStreak.ALIVE_AFTER_MS)
+        main.postDelayed(healthyMark, CrashStreak.HEALTHY_AFTER_MS)
         if (prefs.vendorSession) endVendorSession()
     }
 
@@ -483,9 +488,14 @@ class MainActivity : Activity() {
         return super.dispatchTouchEvent(ev)
     }
 
+    private val aliveMark = Runnable { HomeScreenSetting.markAlive(this) }
+    private val healthyMark = Runnable { app.crashes.healthy() }
+
     override fun onPause() {
         knobDown = false
         main.removeCallbacks(knobHold)
+        main.removeCallbacks(aliveMark)
+        main.removeCallbacks(healthyMark)
         super.onPause()
     }
 
