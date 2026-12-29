@@ -38,6 +38,13 @@ class LedRing(private val app: ToqueApp) {
     }
 
     fun start() {
+        // écran éteint ou rallumé : l'anneau suit tout de suite, sans attendre l'image suivante
+        try {
+            val f = android.content.IntentFilter().apply { addAction(android.content.Intent.ACTION_SCREEN_OFF); addAction(android.content.Intent.ACTION_SCREEN_ON) }
+            app.registerReceiver(object : android.content.BroadcastReceiver() {
+                override fun onReceive(c: android.content.Context, i: android.content.Intent) = wake()
+            }, f)
+        } catch (_: Throwable) {}
         app.machine.onSnapshot { s ->
             if (s.state == JobState.FINISHED && lastState != JobState.FINISHED) doneAt = SystemClock.elapsedRealtime()
             if (s.running) doneAt = 0L
@@ -72,6 +79,11 @@ class LedRing(private val app: ToqueApp) {
         h.post(tick)
     }
 
+    /** Écran allumé ? En cas de doute, oui : l'anneau garde alors sa lumière habituelle. */
+    private fun screenOn(): Boolean = try {
+        (app.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager).isInteractive
+    } catch (_: Throwable) { true }
+
     /** Part du poids demandé déjà versée (null : pas de pesée en cours). */
     private fun weighed(): Double? {
         val add = (WebControl.run()?.get("add") as? Map<*, *>) ?: return null
@@ -88,7 +100,7 @@ class LedRing(private val app: ToqueApp) {
         else {
             fun since(at: Long) = if (at > 0) now - at else -1
             ratio = if (phase == "add") try { weighed() } catch (_: Throwable) { null } else null
-            LedLogic.mode(snapshot, phase, since(doneAt), since(touchAt), since(refusedAt), since(phoneAt), ratio != null)
+            LedLogic.asleep(LedLogic.mode(snapshot, phase, since(doneAt), since(touchAt), since(refusedAt), since(phoneAt), ratio != null), screenOn(), snapshot.hot)
         }
         show(LedLogic.color(mode, snapshot.actualTempC, now, ratio ?: 0.0))
         return if (mode == LedMode.TOUCH) 120L else if (LedLogic.still(mode)) 700L else 100L

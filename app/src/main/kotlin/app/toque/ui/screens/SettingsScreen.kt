@@ -347,7 +347,30 @@ class SettingsScreen(a: MainActivity) : Screen(a) {
         for ((l, cue) in cues) row.addView(Ui.button(c, l, Ui.Style.SECONDARY, null, height = 50, textSize = 17f) { a.cue(cue) }, Ui.lp(Ui.WRAP, Ui.WRAP, r = 8))
         b.addView(row)
         b.addView(toggle(tr("Anneau lumineux"), a.prefs.ledRing) { a.prefs.ledRing = it }, Ui.lp(t = 22))
+        autoSleep(b)
         note(b, tr("Bleu : tourne. Orange à rouge : chauffe. Jaune : à toi. Vert : c'est prêt. Pesée : du bleu au vert, rouge si trop. Éclats blancs : 10 dernières secondes. Bleu clair : commande du téléphone. Rouge fixe : bol chaud. Rouge clignotant : alerte."))
+    }
+
+    /**
+     * Mise en veille automatique : le délai d'Android, réglé par root. Bae garde l'écran allumé pendant
+     * une cuisson, une recette ou sur un bol chaud ; l'anneau s'éteint avec l'écran (cf. LedLogic.asleep).
+     */
+    private fun autoSleep(b: LinearLayout) {
+        val read = try { android.provider.Settings.System.getInt(c.contentResolver, android.provider.Settings.System.SCREEN_OFF_TIMEOUT, -1) } catch (_: Throwable) { -1 }
+        var minutes = app.toque.core.time.ScreenSleep.minutesOf(read) ?: 0
+        val lock = Any()
+        stepper(b, tr("Mise en veille automatique"), { if (minutes == 0) tr("Jamais") else tr("%d min", minutes) }) { d ->
+            minutes = app.toque.core.time.ScreenSleep.step(minutes, d)
+            Thread({
+                synchronized(lock) {
+                    val ms = app.toque.core.time.ScreenSleep.timeoutMs(minutes)
+                    val ok = RootShell.run("settings put system screen_off_timeout $ms").ok
+                    a.app.log.write("réglages", if (ok) "mise en veille automatique : ${if (minutes == 0) "jamais" else "$minutes min"}" else "mise en veille automatique : accès root refusé")
+                    if (!ok) b.post { a.toast(tr("Accès root refusé (Magisk installé et autorisé ?)"), Ui.WARN) }
+                }
+            }, "bae-veille-auto").start()
+        }
+        note(b, tr("L'écran s'éteint après ce délai sans toucher le robot, jamais pendant une cuisson, une recette ou sur un bol chaud. L'anneau lumineux s'éteint avec lui, sauf pour une alerte ou un bol chaud."))
     }
 
     private fun foodSection() {

@@ -56,4 +56,20 @@ class LedLogicTest {
         assertEquals(0, LedLogic.heat(130).g)
         assertEquals(255, LedLogic.heat(20).b)
     }
+
+    @Test fun ringGoesDarkWithTheScreenWhenNothingIsHappening() {
+        for (m in listOf(LedMode.IDLE, LedMode.TOUCH, LedMode.DONE, LedMode.ATTENTION))
+            assertEquals("$m écran éteint", LedMode.OFF, LedLogic.asleep(m, screenOn = false, hot = false))
+        // écran allumé : rien ne change
+        assertEquals(LedMode.IDLE, LedLogic.asleep(LedMode.IDLE, screenOn = true, hot = false))
+    }
+
+    @Test fun aSleepingScreenNeverHidesWhatMatters() {
+        // ce qui demande de l'attention ou signale un danger reste visible, écran éteint ou non
+        for (m in listOf(LedMode.FAULT, LedMode.HOT_LID, LedMode.REFUSED, LedMode.WEIGHING, LedMode.COUNTDOWN,
+                LedMode.PHONE, LedMode.YOUR_TURN, LedMode.PAUSED, LedMode.HEATING, LedMode.RUNNING))
+            assertEquals("$m écran éteint", m, LedLogic.asleep(m, screenOn = false, hot = false))
+        // au repos sur un bol chaud, le rouge « ne touche pas le fond » reste allumé
+        assertEquals(LedMode.IDLE, LedLogic.asleep(LedMode.IDLE, screenOn = false, hot = true))
+    }
 }

@@ -1423,5 +1423,8 @@
   "Non : l'écran d'origine (ou un autre lanceur) s'ouvre au démarrage ; Bae reste joignable depuis le téléphone.": "No: the stock screen (or another launcher) opens at startup; Bae stays reachable from the phone.",
   "ADB par le Wi-Fi (port 5555)": "ADB over Wi-Fi (port 5555)",
   "Actif : sur le PC, adb connect %s:5555. Coupe-le quand tu as fini : tout appareil du Wi-Fi pourrait s'y connecter.": "On: on the PC, adb connect %s:5555. Turn it off when you are done: any device on the Wi-Fi could connect.",
-  "Coupé : il faut un câble USB pour ADB.": "Off: ADB needs a USB cable."
+  "Coupé : il faut un câble USB pour ADB.": "Off: ADB needs a USB cable.",
+  "Mise en veille automatique": "Automatic sleep",
+  "Jamais": "Never",
+  "L'écran s'éteint après ce délai sans toucher le robot, jamais pendant une cuisson, une recette ou sur un bol chaud. L'anneau lumineux s'éteint avec lui, sauf pour une alerte ou un bol chaud.": "The screen turns off after this delay without touching the robot, never during cooking, a recipe or with a hot bowl. The light ring turns off with it, except for an alert or a hot bowl."
 }

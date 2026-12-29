@@ -52,6 +52,18 @@ object LedLogic {
         LedMode.OFF -> Rgb(0, 0, 0)
     }
 
+    /**
+     * Écran en veille : l'anneau s'éteint avec lui quand rien ne se passe (repos, éclat du bouton,
+     * « c'est prêt », liaison en attente). Tout ce qui demande la main ou signale un danger reste
+     * visible, et le rouge « ne touche pas le fond » d'un bol chaud au repos aussi.
+     */
+    fun asleep(m: LedMode, screenOn: Boolean, hot: Boolean): LedMode = when {
+        screenOn -> m
+        m == LedMode.IDLE && hot -> m
+        m == LedMode.IDLE || m == LedMode.TOUCH || m == LedMode.DONE || m == LedMode.ATTENTION -> LedMode.OFF
+        else -> m
+    }
+
     /** Lumière fixe : rien à rafraîchir. */
     fun still(m: LedMode) = m == LedMode.IDLE || m == LedMode.TOUCH || m == LedMode.OFF
 
