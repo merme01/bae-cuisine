@@ -21,3 +21,14 @@ function Get-StockHomeActivity([string]$stockPackage) {
     if ($stockPackage -eq "com.tecpal.device.mc30") { return "com.tecpal.device.activity.MainActivity" }
     return ""
 }
+
+# Root shell command run on the robot when Bae is REMOVED for good, after restore.sh succeeded and BEFORE
+# `adb uninstall app.toque` (the uid is read from /data/data/app.toque, which the uninstall deletes).
+# It takes back what the installation gave Bae in Magisk: bae-root.sh would otherwise give silent root, at
+# every boot, to ANY app installed later under the name app.toque, whatever its signature; adbd-veilleur.sh
+# would keep restarting adbd. bae-home.sh is not listed: restore.sh removes it once the home is handed back.
+# Written to sit inside su -c '...' from PowerShell 5.1: no quote of either kind (PowerShell 5.1 does not
+# escape double quotes in a native argument), spaces of the SQL escaped with backslashes. Prints "cleaned".
+function Get-UninstallCleanup {
+    return 'U=$(stat -c %u /data/data/app.toque 2>/dev/null); [ -z $U ] || magisk --sqlite DELETE\ FROM\ policies\ WHERE\ uid=$U; rm -f /data/adb/service.d/bae-root.sh /data/adb/service.d/adbd-veilleur.sh && echo cleaned'
+}

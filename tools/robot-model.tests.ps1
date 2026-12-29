@@ -81,7 +81,7 @@ Check "restore.sh judges the package by the OUTPUT of pm path, not by its exit c
 Check "restore-robot.ps1 refuses a robot it cannot name, before it writes anything to it" {
     $ps = Text "restore-robot.ps1"
     $stop = $ps.IndexOf("Nothing was changed")
-    $push = $ps.IndexOf("adb push")
+    $push = $ps.IndexOf("Invoke-Adb push")
     ($ps -match "Get-StockPackage") -and $stop -gt 0 -and $push -gt 0 -and $stop -lt $push
 }
 Check "restore-robot.ps1 can be dot-sourced for tests without talking to a robot" {
