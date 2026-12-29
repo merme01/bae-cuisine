@@ -201,6 +201,13 @@ class Prefs(context: Context) {
             p.edit().putBoolean("ledRing", v).commit()
         }
 
+    /** Délai de mise en veille déjà posé par Bae (défaut de 5 min) ou choisi par la personne : on n'y touche plus. */
+    var screenSleepSet: Boolean
+        get() = p.getBoolean("screenSleepSet", false)
+        set(v) {
+            p.edit().putBoolean("screenSleepSet", v).apply()
+        }
+
     /** Lumière de l'anneau au repos, choisie dans Sons et lumière (le reste de l'anneau ne se choisit pas). */
     var ringTheme: app.toque.core.machine.RingTheme
         get() = app.toque.core.machine.RingTheme(

@@ -72,6 +72,14 @@ class ToqueApp : Application() {
                     val r = app.toque.core.machine.RootShell.run("[ -d /data/adb ] && { cmp -s ${tmp.path} $dst || { mkdir -p /data/adb/service.d && cp ${tmp.path} $dst && chmod 755 $dst && echo maj; }; }")
                     if (r.out.contains("maj")) log.write("root", "$name mis à jour")
                 }
+                // Mise en veille automatique : 5 min tant que la personne n'a rien choisi (le Smart était à 10 s)
+                if (prefs.mode == Prefs.Mode.HARDWARE && !prefs.screenSleepSet) {
+                    val ms = app.toque.core.time.ScreenSleep.timeoutMs(app.toque.core.time.ScreenSleep.DEFAULT_S)
+                    if (app.toque.core.machine.RootShell.run("settings put system screen_off_timeout $ms").ok) {
+                        prefs.screenSleepSet = true
+                        log.write("réglages", "mise en veille automatique : 5 min par défaut")
+                    }
+                }
             } catch (e: Throwable) {
                 log.write("root", "scripts de démarrage : $e")
             }

@@ -13,6 +13,9 @@ object ScreenSleep {
     /** Plancher qu'Android impose à tout délai (`config_minimumScreenOffTimeout`, 10 s par défaut). */
     const val ANDROID_MIN_S = 10
 
+    /** Délai posé tant que la personne n'a rien choisi dans Bae (le Smart de référence était à 10 s). */
+    const val DEFAULT_S = 300
+
     /** Délais proposés, du plus court au plus long, en secondes ; 0 = jamais, en dernier. */
     val CHOICES_S = listOf(30, 60, 120, 300, 600, 900, 1800, 0)
 

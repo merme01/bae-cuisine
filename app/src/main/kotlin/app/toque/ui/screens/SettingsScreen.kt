@@ -383,6 +383,7 @@ class SettingsScreen(a: MainActivity) : Screen(a) {
                     a.prefs.ringTheme = RingTheme(k, a.prefs.ringTheme.level)
                     paint()
                     a.app.led.refresh()
+                    hotRingHint()
                 }
                 row.addView(cell, LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
             }
@@ -393,8 +394,17 @@ class SettingsScreen(a: MainActivity) : Screen(a) {
             val t = a.prefs.ringTheme
             a.prefs.ringTheme = RingTheme(t.color, t.level + d * 10)
             a.app.led.refresh()
+            hotRingHint()
         }
         note(b, tr("Seule la lumière au repos se choisit : bol chaud, alerte, à toi, tourne et c'est prêt gardent leurs couleurs, pour qu'on les reconnaisse toujours."))
+    }
+
+    /**
+     * Bol chaud : l'anneau reste rouge au repos, quelle que soit la couleur choisie.
+     * Sans ce mot, le choix semblait ne rien faire.
+     */
+    private fun hotRingHint() {
+        if (a.snapshot.hot) a.toast(tr("L'anneau reste rouge tant que le bol est chaud (60 °C ou plus) : la couleur choisie revient quand il a refroidi."), Ui.WARN)
     }
 
     /** Pastille ronde d'une couleur de repos ; entourée quand c'est le choix actuel. */
@@ -427,6 +437,7 @@ class SettingsScreen(a: MainActivity) : Screen(a) {
                     val chosen = seconds
                     val ms = app.toque.core.time.ScreenSleep.timeoutMs(chosen)
                     val ok = RootShell.run("settings put system screen_off_timeout $ms").ok
+                    if (ok) a.prefs.screenSleepSet = true
                     a.app.log.write("réglages", if (ok) "mise en veille automatique : ${if (chosen == 0) "jamais" else "$chosen s"}" else "mise en veille automatique : accès root refusé")
                     if (!ok) b.post { a.toast(tr("Accès root refusé (Magisk installé et autorisé ?)"), Ui.WARN) }
                 }

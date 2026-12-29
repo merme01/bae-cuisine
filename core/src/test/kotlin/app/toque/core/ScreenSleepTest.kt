@@ -39,4 +39,9 @@ class ScreenSleepTest {
         assertEquals(300, ScreenSleep.step(180, +1))
         assertEquals(120, ScreenSleep.step(180, -1))
     }
+
+    @Test fun theDefaultIsFiveMinutesAndOneOfTheChoices() {
+        assertEquals(300, ScreenSleep.DEFAULT_S)
+        assertEquals(true, ScreenSleep.DEFAULT_S in ScreenSleep.CHOICES_S)
+    }
 }
