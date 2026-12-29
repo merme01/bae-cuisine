@@ -22,9 +22,18 @@ object WebControl {
         private set
     @Volatile var port = 0
         private set
-    /** Code d'appairage affiché sur le robot (vide si le serveur est arrêté). */
-    @Volatile var code = ""
-        private set
+    private var pairing: Pairing? = null
+    /** Code d'appairage à afficher sur le robot (vide si l'appairage est fermé ou le serveur arrêté). */
+    val code: String get() = pairing?.code ?: ""
+    /** Fin de la fenêtre d'appairage (0 si fermée). */
+    val pairingUntil: Long get() = pairing?.openUntilMs ?: 0L
+
+    /** Ouvre l'appairage d'un téléphone quelques minutes (depuis l'écran du robot uniquement). */
+    fun openPairing() { pairing?.open() }
+    fun closePairing() { pairing?.close() }
+    /** Téléphones appairés (gardés après un redémarrage). */
+    fun devices(): List<Pairing.Device> = pairing?.devices() ?: emptyList()
+    fun revoke(id: String) { pairing?.revoke(id) }
 
     /** Prévenu (fil principal) à chaque changement d'état ou de code. */
     var onChange: (() -> Unit)? = null
@@ -112,7 +121,7 @@ object WebControl {
         if (!app.prefs.webServer) return
         val wanted = app.prefs.webPort
         try {
-            val hub = EventHub { e -> error(app, "flux", e) }
+            val hub = EventHub(onError = { e -> error(app, "flux", e) })
             val pub: (String) -> Unit = { json -> try { hub.publish(json) } catch (e: Throwable) { error(app, "état", e) } }
             // une cuisson lancée avant la coupure du serveur continue : on la retrouve au redémarrage
             val wc = cook ?: WebCook(app, pub)
@@ -120,11 +129,11 @@ object WebControl {
             val backend = RobotBackend(app, wc)
             this.backend = backend
             val limiter = RateLimiter()
-            val pairing = Pairing(limiter)
+            val pairing = Pairing(limiter, file = java.io.File(app.filesDir, "telephones.json"))
             val srv = WebServer(ApiRouter(backend, pairing, limiter, hub), hub) { where, e -> error(app, where, e) }
-            pairing.onCodeChanged = { c -> main.post { code = c; notifyChange() } }
+            pairing.onChanged = { main.post { notifyChange() } }
+            this.pairing = pairing
             server = srv
-            code = pairing.code
             port = wanted
             state = State.STARTING
             app.machine.connect()
@@ -175,7 +184,8 @@ object WebControl {
         val srv = server ?: return
         server = null
         state = State.OFF
-        code = ""
+        pairing?.close()
+        pairing = null
         exec.execute {
             try { srv.stop() } catch (e: Throwable) { error(app, "arrêt", e) }
             app.log.write("web", "serveur de l'appli téléphone arrêté")

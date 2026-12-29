@@ -88,7 +88,7 @@ class CookRoutesTest {
         return router.handle(Request("GET", path, emptyMap(), h, ByteArray(0), "10.0.0.7"))
     }
     private fun json(r: Response) = Json.parse(String(r.body, Charsets.UTF_8)).obj()
-    private fun token() = json(post("/api/pair", "{\"code\":\"${pairing.code}\",\"device\":\"test\"}"))["token"] as String
+    private fun token() = json(post("/api/pair", "{\"code\":\"${pairing.open()}\",\"device\":\"test\"}"))["token"] as String
 
     @Test fun warmIsFixedAndGuarded() {
         val t = token()

@@ -45,6 +45,23 @@ class SettingsScreen(a: MainActivity) : Screen(a) {
     private lateinit var webText: TextView
     private lateinit var wifiText: TextView
     private lateinit var webCode: TextView
+    private lateinit var webPair: LinearLayout
+    private lateinit var webDevices: LinearLayout
+    // compte à rebours du code : seul le texte change ; boutons et liste ne sont reconstruits que sur un vrai changement
+    private val webTick = object : Runnable {
+        override fun run() {
+            if (!::webCode.isInitialized) return
+            if (WebControl.code.isEmpty()) { renderWeb(); return }
+            showCode()
+            webCode.postDelayed(this, 1000)
+        }
+    }
+
+    private fun showCode() {
+        val code = WebControl.code
+        val left = ((WebControl.pairingUntil - System.currentTimeMillis()) / 1000).coerceAtLeast(0)
+        webCode.text = if (code.length == 6) tr("Code : %s (encore %d s)", code.substring(0, 3) + " " + code.substring(3), left) else ""
+    }
     private lateinit var webLink: TextView
     private lateinit var webPort: EditText
     private var settingTime = false
@@ -114,7 +131,7 @@ class SettingsScreen(a: MainActivity) : Screen(a) {
             a.prefs.webServer = on
             WebControl.apply(ToqueApp.of(a))
         })
-        phone.addView(Ui.text(c, tr("Sur le même Wi-Fi, le téléphone ouvre l'adresse ci-dessous puis entre le code d'appairage. Il lance les recettes et le mode manuel ; chaque réglage passe par les mêmes sécurités qu'à l'écran."),
+        phone.addView(Ui.text(c, tr("Sur le même Wi-Fi, le téléphone ouvre l'adresse ci-dessous. Pour qu'il puisse piloter le robot, appuyez sur « Appairer un téléphone » et tapez le code sur le téléphone. Chaque réglage passe par les mêmes sécurités qu'à l'écran."),
             15f, Ui.TEXT3).apply { setLineSpacing(0f, 1.1f) }, Ui.lp(t = 6))
         val portRow = Ui.horizontal(c, Gravity.CENTER_VERTICAL)
         webPort = field(a.prefs.webPort.toString(), tr("Port")).apply { inputType = InputType.TYPE_CLASS_NUMBER }
@@ -127,6 +144,10 @@ class SettingsScreen(a: MainActivity) : Screen(a) {
         phone.addView(webText, Ui.lp(t = 6))
         webCode = Ui.text(c, "", 34f, Ui.ACCENT, Ui.MEDIUM)
         phone.addView(webCode, Ui.lp(t = 4))
+        webPair = Ui.horizontal(c)
+        phone.addView(webPair, Ui.lp(t = 12))
+        webDevices = Ui.vertical(c)
+        phone.addView(webDevices, Ui.lp(t = 18))
         WebControl.onChange = { if (::webText.isInitialized) renderWeb() }
         renderWeb()
 
@@ -800,13 +821,42 @@ class SettingsScreen(a: MainActivity) : Screen(a) {
                 else tr("À taper dans le navigateur du téléphone, sur le même Wi-Fi.") +
                     (if (links.size > 1) "\n" + tr("Si le nom ne marche pas sur ton téléphone : %s", links.drop(1).joinToString("  ·  ") { it.removePrefix("http://") }) else "")
         }
-        val showCode = WebControl.state == WebControl.State.ON && WebControl.code.isNotEmpty()
-        webCode.text = if (showCode) tr("Code d'appairage : %s", WebControl.code) else ""
+        val serverOn = WebControl.state == WebControl.State.ON
+        val code = WebControl.code
+        val showCode = serverOn && code.isNotEmpty()
+        if (showCode) showCode() else webCode.text = ""
         webCode.visibility = if (showCode) View.VISIBLE else View.GONE
+        webPair.removeAllViews()
+        if (serverOn) {
+            webPair.addView(if (showCode) Ui.button(c, tr("Fermer l'appairage"), Ui.Style.SECONDARY, Icon.Kind.CLOSE, height = 58) { WebControl.closePairing() }
+                else Ui.button(c, tr("Appairer un téléphone"), Ui.Style.PRIMARY, Icon.Kind.PHONE, height = 58) { WebControl.openPairing() }, Ui.lp(Ui.WRAP, Ui.WRAP))
+        }
+        webDevices.removeAllViews()
+        val devices = if (serverOn) WebControl.devices() else emptyList()
+        if (devices.isNotEmpty()) {
+            webDevices.addView(Ui.text(c, tr("Téléphones appairés"), 17f, Ui.TEXT2, Ui.MEDIUM))
+            val fmt = java.text.SimpleDateFormat("d MMM yyyy", java.util.Locale.getDefault())
+            for (d in devices.reversed()) {
+                val row = Ui.horizontal(c, Gravity.CENTER_VERTICAL)
+                row.addView(Ui.text(c, d.name + "  ·  " + tr("depuis le %s", fmt.format(java.util.Date(d.createdAt))), 16f, Ui.TEXT2),
+                    LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
+                row.addView(Ui.button(c, tr("Retirer"), Ui.Style.SECONDARY, height = 48, textSize = 16f) {
+                    a.confirm(tr("Retirer ce téléphone ?"), tr("%s ne pourra plus piloter le robot. Pour le remettre, il faudra l'appairer à nouveau.", d.name), tr("Retirer"), danger = true) {
+                        WebControl.revoke(d.id)
+                    }
+                }, Ui.lp(Ui.WRAP, Ui.WRAP))
+                webDevices.addView(row, Ui.lp(t = 8))
+            }
+        }
+        webCode.removeCallbacks(webTick)
+        if (showCode) webCode.postDelayed(webTick, 1000)
     }
 
     override fun onHide() {
         WebControl.onChange = null
+        // l'appairage ne reste ouvert que tant que l'écran est affiché sur le robot
+        WebControl.closePairing()
+        if (::webCode.isInitialized) webCode.removeCallbacks(webTick)
     }
 
     override fun onShow() {
