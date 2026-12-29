@@ -659,6 +659,18 @@ class CookEngineTest {
         assertNull(manual(30, 1, 40).toJob("t")!!.phases.first().setting.smartTemperatureLevel)
     }
 
+    /** Relecture du 29/12 : le pas-à-pas de l'écran du robot affiche le degré que la base exécutera. */
+    @Test fun theBoardCelsiusIsTheOneTheBoardWillRun() {
+        val smart = app.toque.core.protocol.SmartCodec()
+        assertEquals(40, manual(30, 1, 40).boardCelsius(smart))
+        assertEquals(37, manual(30, 1, 40).boardCelsius(app.toque.core.protocol.ConnectCodec))
+        assertEquals(100, manual(30, 1, 100).boardCelsius(smart))
+        assertEquals(0, manual(30, 1, 0).boardCelsius(smart))
+        // et le travail du pas-à-pas, construit avec la base, part bien à 40 °C
+        val set = manual(30, 1, 40).toJob("t", codec = smart)!!.phases.first().setting
+        assertEquals(40, app.toque.core.protocol.Smart.TEMPERATURE_LEVELS[set.smartTemperatureLevel!!])
+    }
+
     /** L'accord du lancement ne vaut que pour les étapes que l'analyse a marquées chaudes. */
     @Test fun theLaunchConsentCoversOnlyTheStepsMarkedHot() {
         val x = SmartEngineBench()

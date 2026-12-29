@@ -82,6 +82,16 @@ data class StepMachine(
         }
 
     /**
+     * Degré que [codec] exécutera pour cette étape : la consigne elle-même quand la base la tient (les 40 °C
+     * du Smart), sinon celui du cran de l'application (la règle de [toJob]). 0 : sans chauffe.
+     */
+    fun boardCelsius(codec: BoardCodec): Int = when {
+        tempC <= 0 -> 0
+        codec.levelForCelsius(tempC) < 0 && tempC in codec.boardTemperaturesC -> tempC
+        else -> codec.celsiusForLevel(temperatureLevel)
+    }
+
+    /**
      * Travail exécutable par la machine (sauf Turbo, piloté à l'appui).
      *
      * [codec] : la base qui l'exécutera. La consigne en degrés passe par `BoardOffer.withTemperature`,

@@ -334,7 +334,7 @@ class CookScreen(a: MainActivity, private val recipe: Recipe, startStep: Int, pr
         } else {
             line(Icon.Kind.CLOCK, tr("Durée"), Ui.duration(m.seconds))
             if (m.program == StepProgram.MANUAL) {
-                line(Icon.Kind.THERMO, tr("Température"), if (m.tempC > 0) "${Mcc.celsiusForLevel(m.temperatureLevel)} °C" else "—",
+                line(Icon.Kind.THERMO, tr("Température"), if (m.tempC > 0) "${m.boardCelsius(a.codec)} °C" else "—",
                     if (m.tempC > 0) Ui.tempColor(m.tempC) else Ui.TEXT2)
                 line(Icon.Kind.SPEED, tr("Vitesse"), "${m.speed}")
                 if (m.reverse) line(Icon.Kind.REVERSE, tr("Sens"), tr("Inverse"), Ui.COOL)
@@ -402,7 +402,7 @@ class CookScreen(a: MainActivity, private val recipe: Recipe, startStep: Int, pr
         // Un drapeau gardé pour tout l'écran faisait d'un « Mixer quand même » à l'étape 3 l'accord d'un
         // mixage à l'étape 9, après une nouvelle chauffe ; le contrôleur, lui, efface l'accord dès qu'une
         // chauffe part, si bien qu'une série « cuire puis mixer » redemande avant le mixage.
-        val whole = series ?: m.toJob(tr("Étape %d · %s", first + 1, recipe.title)) ?: return
+        val whole = series ?: m.toJob(tr("Étape %d · %s", first + 1, recipe.title), codec = a.codec) ?: return
         // reprise : seulement le temps qui restait
         val job = if (left <= 0 || left >= whole.totalMs) whole else whole.copy(totalMs = left, phases = if (whole.cyclic) whole.phases else whole.phases.map { it.copy(durationMs = left) })
         val count = series?.phases?.size ?: 1
@@ -429,7 +429,7 @@ class CookScreen(a: MainActivity, private val recipe: Recipe, startStep: Int, pr
         if (n == 0) return null
         val machines = (first..first + n).map { recipe.steps[it].machine ?: return null }
         if (machines.any { it.program != StepProgram.MANUAL || it.accessory != machines[0].accessory }) return null
-        val phases = machines.map { it.toJob("")?.phases?.singleOrNull() ?: return null }
+        val phases = machines.map { it.toJob("", codec = a.codec)?.phases?.singleOrNull() ?: return null }
         val spec = JobSpec(
             kind = JobKind.MANUAL,
             label = tr("Étapes %d à %d · %s", first + 1, first + n + 1, recipe.title),
