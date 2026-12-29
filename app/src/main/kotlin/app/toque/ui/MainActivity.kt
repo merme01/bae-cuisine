@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -616,9 +617,16 @@ class MainActivity : Activity() {
      * exploitable, le Turbo n'est plus refusé sec mais **confirmable** (cf. `SafetyPolicy`), et sans cette
      * offre le bouton n'aurait affiché qu'un refus sans issue. Une température *mesurée* chaude donne,
      * elle, un `turbo_hot` que rien n'ouvre : le refus s'affiche alors tel quel.
+     *
+     * « Turbo quand même » ne lance **rien** (relecture du 29/12) : le doigt a quitté le bouton pour toucher
+     * la question, et un Turbo parti à ce moment ne s'arrêterait plus en relâchant. L'accord vaut pour le
+     * prochain appui maintenu, et lui seul ([turboConsent]).
      */
+    /** Accord « Turbo quand même » en attente du prochain appui maintenu (cf. [turboPress]). */
+    private val turboConsent = HoldConsent { SystemClock.elapsedRealtime() }
+
     fun turboPress(accessory: Accessory, done: (Verdict) -> Unit = {}) {
-        machine.turboDown(accessory) { v ->
+        machine.turboDown(accessory, turboConsent.take()) { v ->
             if (!v.ok && v.has(SafetyPolicy.HOT_BLEND) && v.violations.size == 1) {
                 confirm(
                     tr("Contenu peut-être chaud"),
@@ -627,7 +635,9 @@ class MainActivity : Activity() {
                             "Vérifiez que le couvercle est verrouillé et que le gobelet est en place."),
                     tr("Turbo quand même"), icon = Icon.Kind.THERMO,
                 ) {
-                    machine.turboDown(accessory, true) { v2 -> refusal(v2); done(v2) }
+                    turboConsent.give()
+                    toast(tr("Accord noté : maintiens de nouveau Turbo pour le lancer."), Ui.TEXT2)
+                    done(v)
                 }
             } else {
                 refusal(v)
