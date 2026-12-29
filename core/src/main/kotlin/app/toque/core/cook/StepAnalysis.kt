@@ -1,8 +1,10 @@
 package app.toque.core.cook
 
 import app.toque.core.recipes.Recipe
+import app.toque.core.recipes.ReviewedSettings
 import app.toque.core.recipes.StepMachine
 import app.toque.core.recipes.StepProgram
+import app.toque.core.recipes.ToCheck
 import app.toque.core.recipes.Weigh
 import java.text.Normalizer
 import java.util.Locale
@@ -33,6 +35,8 @@ class CookStep(
     val timerMinutes: Int,
     val origText: String = "",
     val origWeighLabel: String = "",
+    /** Réglage importé non vérifié (Step.needsReview) : la recette ne part qu'avec l'accord explicite de l'utilisateur. */
+    val needsReview: Boolean = false,
 )
 
 /** Recette analysée : ce que le moteur de cuisson déroule. */
@@ -44,7 +48,13 @@ class CookPlan(
     /** Arrêts après le premier réglage machine (le chargement initial est attendu). */
     val stops: Int,
     val origTitle: String = "",
-)
+) {
+    /** Réglages importés marqués « à vérifier » (0 : aucun), vérifiés ou non. */
+    val toReview: Int get() = steps.count { it.machine != null && it.needsReview }
+
+    /** Réglages marqués que [verified] ne compte pas encore comme vérifiés pour cette recette : ce que le lancement doit montrer. */
+    fun toCheck(verified: ReviewedSettings): List<ToCheck> = verified.pending(id, steps, { it.text }, { it.machine }, { it.needsReview })
+}
 
 /** Portage d'analyze() de tools/web-dev/autonomie.js : type d'arrêt de chaque étape. */
 object StepAnalysis {
@@ -106,7 +116,7 @@ object StepAnalysis {
                 if (((m.program == StepProgram.MANUAL && m.tempC == 0 && m.speed >= 4) || m.program == StepProgram.KNEAD) && content >= 60) { hot = true; hotBlend = true }
                 if (m.tempC != 0) content = m.tempC else if (m.program == StepProgram.STEAM) content = 100 else if (m.program == StepProgram.TOAST) content = 130
             }
-            CookStep(s.text, m, s.weigh, stop, hot, if (m != null) 0 else minutesIn(s.text))
+            CookStep(s.text, m, s.weigh, stop, hot, if (m != null) 0 else minutesIn(s.text), needsReview = m != null && s.needsReview)
         }
         val stops = out.withIndex().count { (i, s) -> i > firstMachine && (s.stop == Stop.ADD || s.stop == Stop.HAND) }
         return CookPlan(r.id, r.title, out, hotBlend, stops)

@@ -70,7 +70,7 @@ class ApkUploadRouteTest {
     }
 
     private fun token(): String {
-        val code = pairing.code
+        val code = pairing.open()
         val r = router.handle(Request("POST", "/api/pair", emptyMap(), mapOf("host" to "127.0.0.1", "content-type" to "application/json"),
             "{\"code\":\"$code\",\"device\":\"Mozilla/5.0 (Windows NT 10.0; Win64; x64)\"}".toByteArray(), "10.0.0.9"))
         return Json.parse(String(r.body, Charsets.UTF_8)).obj()["token"] as String
@@ -143,10 +143,10 @@ class ApkUploadRouteTest {
         val v = json(r)
         assertEquals("waiting", v["state"])
         assertEquals("1.5.0", v["version"])
-        // L'appairage ne garde pas le nom des appareils : l'envoyeur est nommé génériquement. Ce que
-        // la fenêtre de confirmation doit prouver, ce n'est pas qui envoie mais que l'APK porte la même
-        // clé de signature que l'appli installée — et qu'un appui a eu lieu sur le robot.
-        assertEquals("un téléphone appairé", v["device"])
+        // L'envoyeur est nommé comme dans la liste des appareils appairés (ici un PC). Ce que la fenêtre de
+        // confirmation doit surtout prouver, c'est que l'APK porte la même clé de signature que l'appli
+        // installée — et qu'un appui a eu lieu sur le robot.
+        assertEquals("Ordinateur", v["device"])
         assertEquals(ApkUpload.sha256(body), v["sha256"])
         assertEquals(1, files().size)
         assertTrue(files()[0].readBytes().contentEquals(body))

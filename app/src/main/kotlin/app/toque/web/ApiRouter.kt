@@ -100,6 +100,8 @@ class ApiRouter(
             // partagés entre téléphones, gardés sur le robot ; le canal ntfy n'est montré qu'aux téléphones appairés
             p == "/api/settings" -> return Response.json(200, backend.settings(pairing.authorized(req.header("authorization"))))
             p == "/api/week" -> return Response.json(200, backend.week())
+            // nouveautés Lidl : identifiants et date de première vue, comme la liste des recettes (le téléphone filtre)
+            p == "/api/news" -> return Response.json(200, backend.news(), req)
         }
         if (!p.startsWith("/api/logs") && p != "/api/history" && p != "/api/reminders" && p != "/api/notes" &&
             p != "/api/update"

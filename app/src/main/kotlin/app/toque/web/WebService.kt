@@ -20,6 +20,7 @@ import app.toque.core.recipes.Recipe
 import app.toque.core.recipes.RecipeCleaner
 import app.toque.core.recipes.RecipeSource
 import app.toque.core.recipes.RecipeTranslator
+import app.toque.core.recipes.ReviewMarks
 import app.toque.core.recipes.Step
 import app.toque.core.recipes.StepMachine
 import app.toque.core.recipes.StepProgram
@@ -107,6 +108,15 @@ class WebService(
         }
         "/api/recipes" -> saveRecipe(b["recipe"].obj())
         "/api/import/cookomix" -> importCookomix(str(b["url"]))
+        "/api/reviews/forget" -> {
+            // « Revérifier les réglages » d'une recette, ou de toutes : les réglages importés seront redemandés au lancement
+            val id = b["id"] as? String
+            when {
+                b["all"] == true -> ok("recipes" to engine.reviews.clear("téléphone"))
+                id != null && id.isNotEmpty() && id.length <= 200 -> ok("forgotten" to engine.reviews.forget(id, "téléphone"))
+                else -> err(400, "Recette manquante.")
+            }
+        }
         "/api/recipes/delete" -> {
             val id = str(b["id"])
             if (!id.startsWith("user-")) err(400, tr("Seules tes recettes peuvent être supprimées."))
@@ -140,9 +150,16 @@ class WebService(
             if (heats(plan.steps[i].machine) || (plan.steps[i].stop == Stop.AUTO && autoChainHeats(plan, i + 1)))
                 remoteHeatRefusal(snapshot())?.let { return it }
         }
-        val e = engine.start(plan, truthy(b["hotBlendOk"]), if (fromScreen) "robot" else "téléphone", k, at, left)
+        // réglages importés (needsReview) pas encore vérifiés : le téléphone ou l'écran du robot les a montrés, l'utilisateur
+        // a confirmé, et [reviewed] porte leurs empreintes. Le moteur décide sur sa propre liste (CookPlan.toCheck).
+        val reviewed = if (b["reviewOk"] == true) b["reviewed"].list().filterIsInstance<String>().take(200) else null
+        val e = engine.start(plan, truthy(b["hotBlendOk"]), if (fromScreen) "robot" else "téléphone", k, at, left, reviewed)
         if (e == null) lastPlan = plan
-        return e.toOutcome()
+        if (e != CookEngine.REVIEW_REFUSAL) return e.toOutcome()
+        // refus : la liste à montrer, calculée ici (le téléphone ne choisit pas ce qu'il fait vérifier)
+        return WebBackend.Outcome(409, linkedMapOf("error" to e, "review" to plan.toCheck(engine.reviews.state).map {
+            linkedMapOf("step" to it.index, "text" to it.text.take(300), "setting" to CookEngine.settingMap(it.machine), "print" to it.print)
+        }))
     }
 
     /**
@@ -296,7 +313,7 @@ class WebService(
     // ------------------------------------------------------------------ recettes créées
 
     private fun saveRecipe(b: Map<String, Any?>): WebBackend.Outcome {
-        val steps = ArrayList<Step>()
+        val drafts = ArrayList<ReviewMarks.Incoming>()
         for (x in b["steps"].list().take(40)) {
             val s = x as? Map<*, *> ?: continue
             val so = s.obj()
@@ -307,10 +324,13 @@ class WebService(
             }
             val w = so["weigh"].obj()
             val weigh = if (w.isNotEmpty() && num(w["grams"]) > 0) Weigh(str(w["label"]).take(40), Math.round(num(w["grams"])).toInt()) else null
-            if (text.isNotEmpty() || machine != null) steps += Step(text, machine, weigh)
+            // marque « réglage à vérifier » : demandée par le brouillon (import), ou levée par une validation explicite
+            if (text.isNotEmpty() || machine != null) drafts += ReviewMarks.Incoming(Step(text, machine, weigh), so["needsReview"] == true, so["reviewed"] == true)
         }
         val idIn = str(b["id"])
         val id = if (Regex("^user-[a-z0-9-]{1,40}$").matches(idIn)) idIn else "user-" + java.lang.Long.toString(System.currentTimeMillis(), 36)
+        // ré-enregistrement : les marques de la version précédente restent sur les réglages inchangés (ReviewMarks)
+        val steps = ReviewMarks.resolve(recipes.get(id)?.takeIf { it.source == RecipeSource.USER }, drafts)
         val items = b["ingredients"].list().take(60).map { it.obj() }.map {
             Ingredient(str(it["qty"]).take(12), str(it["unit"]).take(16), str(it["name"]).take(80), "")
         }.filter { it.name.isNotEmpty() }
@@ -346,7 +366,8 @@ class WebService(
         return when (p) {
             "/api/cook" -> {
                 val k = BowlLoad.factor(m["scale"])
-                "lancer « ${title(m["id"])} »" + (if (k != 1.0) " ×" + BowlLoad.jsNumber(k) else "") + (if (truthy(m["hotBlendOk"])) " (mixage chaud accepté)" else "")
+                "lancer « ${title(m["id"])} »" + (if (k != 1.0) " ×" + BowlLoad.jsNumber(k) else "") + (if (truthy(m["hotBlendOk"])) " (mixage chaud accepté)" else "") +
+                    (if (m["reviewOk"] == true) " (réglages importés vérifiés)" else "")
             }
             "/api/control" -> "commande « ${str(m["action"])} »" + (if (m.containsKey("step")) " (étape ${num(m["step"]).toLong() + 1})" else "")
             "/api/manual" -> "mode manuel « " + str(m["label"]).take(60).ifEmpty { "réglage libre" } + " » : " + listOf(
@@ -367,6 +388,7 @@ class WebService(
             "/api/notes" -> "note sur « ${title(m["id"])} »"
             "/api/recipes" -> "recette enregistrée : « " + str(m["recipe"].obj()["title"]).take(60) + " »"
             "/api/recipes/delete" -> "recette supprimée : " + str(m["id"])
+            "/api/reviews/forget" -> if (m["all"] == true) "toutes les vérifications de réglages oubliées" else "réglages à revérifier : « ${title(m["id"])} »"
             "/api/ntfy-test" -> "test d'alerte téléphone"
             else -> p
         }

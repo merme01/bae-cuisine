@@ -190,6 +190,17 @@ function saveUser() {
   saveTimer = setTimeout(() => { user.favorites = [...favorites]; fs.writeFile(USER_FILE, JSON.stringify(user, null, 1), () => {}); }, 300);
 }
 const noteOf = (id) => user.notes[id] || (user.notes[id] = { rating: 0, note: "", made: [] });
+// réglages importés vérifiés, par recette (ReviewBook du robot) : { id: [empreintes] }, du plus ancien au plus récent ;
+// 400 recettes, 80 réglages chacune au plus
+user.verified = user.verified && typeof user.verified === "object" && !Array.isArray(user.verified) ? user.verified : {};
+function recordVerified(id, title, prints, from) {
+  const set = (user.verified[id] || []).filter((x) => !prints.includes(x)).concat(prints).slice(-80);
+  delete user.verified[id]; user.verified[id] = set;
+  const ids = Object.keys(user.verified); for (const k of ids.slice(0, Math.max(0, ids.length - 400))) delete user.verified[k];
+  saveUser();
+  const n = new Set(prints).size, x = n > 1 ? "s" : "";
+  jlog("I", "vérification", "réglage" + x + " vérifié" + x + " : « " + String(title).slice(0, 80) + " » (" + id + "), " + n + " réglage" + x + ", depuis le " + from);
+}
 // réglages partagés (tous les téléphones), semaine + liste de courses partagée, recettes créées
 user.settings = Object.assign({ ntfy: { on: false, topic: "bae-" + crypto.randomBytes(9).toString("hex") }, nutrition: { kcal: 2000, dinnerShare: 35, protein: 0 }, kid: false }, user.settings || {});
 user.week = user.week || null;
@@ -340,7 +351,7 @@ function lasting(key, cond, ms) { if (!cond) { since.delete(key); return false; 
 function describe(p, b) {
   const m = b || {};
   switch (p) {
-    case "/api/cook": return "lancer « " + ((BY_ID.get(m.id) || {}).title || m.id) + " »" + (m.scale && m.scale !== 1 ? " ×" + m.scale : "") + (m.hotBlendOk ? " (mixage chaud accepté)" : "");
+    case "/api/cook": return "lancer « " + ((BY_ID.get(m.id) || {}).title || m.id) + " »" + (m.scale && m.scale !== 1 ? " ×" + m.scale : "") + (m.hotBlendOk ? " (mixage chaud accepté)" : "") + (m.reviewOk === true ? " (réglages importés vérifiés)" : "");
     case "/api/control": return "commande « " + m.action + " »" + (m.step !== undefined ? " (étape " + (Number(m.step) + 1) + ")" : "");
     case "/api/manual": return "mode manuel « " + String(m.label || "réglage libre").slice(0, 60) + " » : " + [m.program, m.seconds ? m.seconds + " s" : m.pulses ? m.pulses + " coups" : "", m.speed ? "vitesse " + m.speed : "", m.tempC ? m.tempC + " °C" : "", m.reverse ? "sens inverse" : "", m.accessory === "whisk" ? "fouet" : ""].filter(Boolean).join(", ");
     case "/api/tare": return "balance remise à zéro";
@@ -354,6 +365,7 @@ function describe(p, b) {
     case "/api/notes": return "note sur « " + ((BY_ID.get(m.id) || {}).title || m.id) + " »";
     case "/api/recipes": return "recette enregistrée : « " + String(m.title || "").slice(0, 60) + " »";
     case "/api/recipes/delete": return "recette supprimée : " + m.id;
+    case "/api/reviews/forget": return m.all === true ? "toutes les vérifications de réglages oubliées" : "réglages à revérifier : « " + ((BY_ID.get(m.id) || {}).title || m.id) + " »";
     case "/api/ntfy-test": return "test d'alerte téléphone";
     case "/api/sim": return "simulateur : " + m.action + (m.grams ? " " + m.grams + " g" : "") + (m.x ? " ×" + m.x : "");
     default: return p;
@@ -409,7 +421,8 @@ function pushState(only, force) {
     const k = view.recipeId + view.startedAt + view.phase + view.step;
     if (k !== lastAlert) { lastAlert = k; ntfy(view.phase === "done" ? "C'est prêt : " + view.title : "À toi : " + view.title, view.phase === "done" ? "Le robot a terminé." : view.text, view.phase === "done" ? 4 : 5); }
   }
-  const body = JSON.stringify({ machine: machineState(), run: view, rev: user.rev });
+  // le simulateur tient lieu de robot qui demande la vérification des réglages importés (un Connect ne la demande pas)
+  const body = JSON.stringify({ machine: machineState(), run: view, rev: user.rev, reviewImported: true });
   if (!force && body === lastSent) return;
   if (!only) lastSent = body;
   for (const res of only ? [only] : listeners) res.write("data: " + body + "\n\n");
@@ -536,6 +549,8 @@ function receiveUpdate(req, res, ip) {
   });
   req.on("close", () => { clearTimeout(timer); if (!finished && upd === mine) upd = { state: "idle" }; });
 }
+// nouveautés simulées (sur le robot : date de première vue notée par la synchro de nuit), voir /api/sim { action: "news" }
+const simNews = new Map();
 
 async function handle(req, res) {
   for (const k in SEC_HEADERS) res.setHeader(k, SEC_HEADERS[k]);
@@ -593,8 +608,15 @@ async function handle(req, res) {
   if (req.method === "GET" && p === "/api/settings")
     return send(res, 200, { settings: authed(req) ? user.settings : Object.assign({}, user.settings, { ntfy: { on: user.settings.ntfy.on, topic: "" }, diet: undefined, exclude: undefined, fridge: undefined, nutrition: undefined }), rev: user.rev });
   if (req.method === "GET" && p === "/api/week") return send(res, 200, { week: user.week, rev: user.rev });
+  // nouveautés Lidl (Novelties du robot) : 30 jours, les plus récentes d'abord, encore au catalogue ; publiques, sans profil
+  if (req.method === "GET" && p === "/api/news") {
+    const now = Date.now();
+    const news = [...simNews].filter(([id, t]) => BY_ID.has(id) && t <= now + 86400e3 && now - t < 30 * 86400e3)
+      .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, 300).map(([id, seen]) => ({ id, seen }));
+    return send(res, 200, { news, days: 30, max: 12 });
+  }
   if (req.method === "GET" && p === "/api/state")
-    return send(res, 200, { machine: machineState(), run: engine.view(), rev: user.rev });
+    return send(res, 200, { machine: machineState(), run: engine.view(), rev: user.rev, reviewImported: true });
 
   // pas de requête « simple » cross-site (text/plain sans pré-vol CORS) : JSON obligatoire
   if (req.method === "POST" && !/^application\/json\b/i.test(req.headers["content-type"] || "")) return send(res, 415, { error: "JSON attendu." });
@@ -636,6 +658,9 @@ async function handle(req, res) {
       const mine = upd; upd = Object.assign({}, upd, { state: "installing" });
       jlog("I", "maj", "mise à jour " + mine.version + " acceptée sur l'écran du robot (simulée)");
       setTimeout(() => { simVersion = mine.version; simCode = mine.versionCode; upd = { state: "idle" }; }, 2000);   // « redémarrage » de Bae
+    } else if (body.action === "news") {   // la synchro de nuit du robot : recette « arrivée » il y a N jours (Nouveautés)
+      if (!BY_ID.has(body.id)) return send(res, 404, { error: "Recette introuvable" });
+      simNews.set(String(body.id), Date.now() - Math.max(0, Math.min(400, Number(body.days) || 0)) * 86400e3);
     }
     return send(res, 200, { ok: true });
   }
@@ -752,9 +777,21 @@ async function handle(req, res) {
       const st = { text: String(s.text || "").slice(0, 600) };
       if (s.machine) { const m = manualSetting(s.machine); if (typeof m === "string") throw Object.assign(new Error(m), { status: 400 }); st.machine = m; }
       if (s.weigh && +s.weigh.grams > 0) st.weigh = { label: String(s.weigh.label || "").slice(0, 40), grams: Math.round(+s.weigh.grams) };
+      st.asked = s.needsReview === true; st.reviewed = s.reviewed === true;
       return st;
     }).filter((s) => s.text || s.machine);
-    const r = { id: /^user-[a-z0-9-]{1,40}$/.test(String(b.id || "")) ? String(b.id) : "user-" + Date.now().toString(36), title: String(b.title || "").slice(0, 120).trim(),
+    const rid = /^user-[a-z0-9-]{1,40}$/.test(String(b.id || "")) ? String(b.id) : "user-" + Date.now().toString(36);
+    // marque « réglage à vérifier » (ReviewMarks.resolve du robot) : demandée par le brouillon, ou gardée d'un réglage
+    // identique de la version précédente, sauf validation explicite (reviewed)
+    const key = (m) => [m.program, m.seconds, m.speed || 0, m.tempC || 0, !!m.reverse, m.accessory || "blade", m.pulses || 0].join("|");
+    const prev = user.recipes.find((x) => x.id === rid);
+    const pool = prev ? (prev.steps || []).filter((s) => s.machine && s.needsReview).map((s) => key(s.machine)) : [];
+    for (const s of steps) {
+      const k = s.machine ? pool.indexOf(key(s.machine)) : -1; if (k >= 0) pool.splice(k, 1);
+      if (s.machine && !s.reviewed && (s.asked || k >= 0)) s.needsReview = true;
+      delete s.asked; delete s.reviewed;
+    }
+    const r = { id: rid, title: String(b.title || "").slice(0, 120).trim(),
       servings: Math.max(1, Math.min(20, +b.servings || 4)), totalMinutes: Math.max(0, +b.totalMinutes || 0), difficulty: 1, source: "user", image: "", tags: (Array.isArray(b.tags) ? b.tags : []).filter((t) => typeof t === "string").slice(0, 10).map((t) => t.slice(0, 30)),
       ingredients: [{ group: "", items: (Array.isArray(b.ingredients) ? b.ingredients : []).slice(0, 60).map((it) => ({ qty: String((it && it.qty) || "").slice(0, 12), unit: String((it && it.unit) || "").slice(0, 16), name: String((it && it.name) || "").slice(0, 80), note: "" })).filter((it) => it.name) }],
       steps, author: "Moi", notes: String(b.notes || "").slice(0, 1000) };
@@ -802,8 +839,26 @@ async function handle(req, res) {
       r = Object.assign({}, r0, { title: r0.title + " (×" + (Math.round(k * 100) / 100).toString().replace(".", ",") + ")", id: r0.id,
         steps: r0.steps.map((s) => s.weigh ? Object.assign({}, s, { weigh: { label: s.weigh.label, grams: Math.round(s.weigh.grams * k) } }) : s) });
     }
-    const err = engine.start(r, { hotBlendOk: !!body.hotBlendOk, from: "téléphone" });
+    // réglages importés : vérifiés une fois par recette (ReviewBook du robot), liste à montrer calculée ici
+    const reviewed = Array.isArray(body.reviewed) ? body.reviewed.filter((x) => typeof x === "string").slice(0, 200) : [];
+    const verified = user.verified[r0.id] || [];
+    const err = engine.start(r, { hotBlendOk: !!body.hotBlendOk, reviewOk: body.reviewOk === true, reviewed, verified, from: "téléphone",
+      record: (prints) => recordVerified(r0.id, r0.title, prints, "téléphone") });
+    if (err === auto.REVIEW_REFUSAL) return send(res, 409, { error: err, review: auto.toCheck(r, verified) });
     return err ? send(res, 409, { error: err }) : send(res, 200, { ok: true });
+  }
+  // « Revérifier les réglages » d'une recette, ou de toutes
+  if (req.method === "POST" && p === "/api/reviews/forget") {
+    if (body.all === true) {
+      const n = Object.keys(user.verified).length; user.verified = {}; saveUser();
+      if (n) jlog("I", "vérification", "toutes les vérifications oubliées : " + n + " recette" + (n > 1 ? "s" : "") + " (depuis le téléphone)");
+      return send(res, 200, { ok: true, recipes: n });
+    }
+    const id = typeof body.id === "string" ? body.id : "";
+    if (!id || id.length > 200) return send(res, 400, { error: "Recette manquante." });
+    const had = !!user.verified[id]; delete user.verified[id]; saveUser();
+    if (had) jlog("I", "vérification", "vérifications oubliées : " + id + " (depuis le téléphone)");
+    return send(res, 200, { ok: true, forgotten: had });
   }
   if (req.method === "POST" && p === "/api/control") {
     const err = engine.control(String(body.action || ""), body);

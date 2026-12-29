@@ -123,10 +123,15 @@ object WebControl {
     /** Commande de cuisson (pause, resume, added, wait, timer, stop, clear) ; message de refus ou null. */
     fun control(action: String, minutes: Double? = null): String? = cook?.engine?.let { it.control(action, minutes) } ?: if (cook == null) tr("Moteur de recettes arrêté (Réglages › Appli téléphone).") else null
 
-    /** Lance une recette sur l'écran du robot ; message de refus ou null. */
-    fun cook(id: String, hotBlendOk: Boolean, at: Int = 0, remainingMs: Long = 0, scale: Double = 1.0): String? {
+    /**
+     * Lance une recette sur l'écran du robot ; message de refus ou null. [reviewed] : empreintes des réglages importés
+     * à vérifier montrés et confirmés (RecipeSheets.reviewSettings) ; s'il en reste d'autres non vérifiés, refus
+     * [app.toque.core.cook.CookEngine.REVIEW_REFUSAL]. Ceux confirmés sont retenus pour cette recette.
+     */
+    fun cook(id: String, hotBlendOk: Boolean, at: Int = 0, remainingMs: Long = 0, scale: Double = 1.0, reviewed: List<String>? = null): String? {
         val s = cook?.service ?: return tr("Moteur de recettes arrêté (Réglages › Appli téléphone).")
-        val o = s.command("/api/cook", mapOf("id" to id, "hotBlendOk" to hotBlendOk, "at" to at, "remainingMs" to remainingMs, "scale" to scale), fromScreen = true) ?: return tr("Commande inconnue")
+        val o = s.command("/api/cook", mapOf("id" to id, "hotBlendOk" to hotBlendOk, "at" to at, "remainingMs" to remainingMs, "scale" to scale,
+            "reviewOk" to (reviewed != null), "reviewed" to (reviewed ?: emptyList<String>())), fromScreen = true) ?: return tr("Commande inconnue")
         return if (o.status == 200) null else (o.body as? Map<*, *>)?.get("error")?.toString() ?: tr("Refusé")
     }
 

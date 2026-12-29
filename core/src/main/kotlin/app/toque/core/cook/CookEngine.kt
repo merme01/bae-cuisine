@@ -8,6 +8,7 @@ import app.toque.core.machine.Limits
 import app.toque.core.machine.SafetyPolicy
 import app.toque.core.machine.Snapshot
 import app.toque.core.machine.Verdict
+import app.toque.core.recipes.ReviewBook
 import app.toque.core.recipes.StepMachine
 import app.toque.core.recipes.StepProgram
 import kotlin.math.ceil
@@ -55,6 +56,17 @@ class CookEngine(
      * 40 °C du Smart retombaient à 37 °C.
      */
     private val codec: () -> app.toque.core.protocol.BoardCodec = { app.toque.core.protocol.ConnectCodec },
+    /** Réglages importés déjà vérifiés, par recette (partagé avec le pas à pas du robot). */
+    val reviews: ReviewBook = ReviewBook(null),
+    /**
+     * Demander la vérification des réglages importés (réglage « Vérifier les réglages importés »).
+     *
+     * Éteint par défaut : sur un Monsieur Cuisine Connect, les réglages des recettes Lidl sont écrits pour lui, il
+     * n'y a rien à comparer et rien n'est demandé. Un robot dont les réglages importés visent une autre machine
+     * l'allume. Ce n'est pas le filet de sécurité du moteur : les limites de [app.toque.core.machine.SafetyPolicy]
+     * s'appliquent de toute façon, allumé ou éteint.
+     */
+    @Volatile var requireReview: Boolean = false,
 ) {
     class Add(val label: String, val grams: Int, var startWeight: Int) {
         /** Poids de départ couvercle fermé, puis couvercle ouvert (le couvercle pèse aussi) ; null tant qu'il n'est pas stable. */
@@ -185,8 +197,12 @@ class CookEngine(
         p
     }
 
-    /** Lance une recette (ou la reprend à l'étape [at]) ; renvoie le message de refus, ou null. Une reprise attend toujours « Reprendre ». */
-    fun start(plan: CookPlan, hotBlendOk: Boolean, from: String = "robot", scale: Double = 1.0, at: Int = 0, remainingMs: Long = 0): String? = synchronized(lock) {
+    /**
+     * Lance une recette (ou la reprend à l'étape [at]) ; renvoie le message de refus, ou null. Une reprise attend toujours « Reprendre ».
+     * [reviewed] : empreintes des réglages à vérifier que l'utilisateur a vus et confirmés (null : aucun accord). Le moteur
+     * décide sur SA liste ([CookPlan.toCheck]) : chacun de ses réglages doit y être, et seuls eux sont enregistrés.
+     */
+    fun start(plan: CookPlan, hotBlendOk: Boolean, from: String = "robot", scale: Double = 1.0, at: Int = 0, remainingMs: Long = 0, reviewed: Collection<String>? = null): String? = synchronized(lock) {
         val cur = run
         if (cur != null && cur.phase != DONE && cur.phase != STOPPED) return tr("Une cuisson est déjà en cours.")
         if (plan.steps.none { it.machine != null }) return tr("Aucun réglage du robot dans cette recette.")
@@ -196,12 +212,22 @@ class CookEngine(
         // de repartir du début sans rien dire (COOK-B15).
         if (at !in plan.steps.indices) return tr("Cette recette a changé depuis la mise de côté : relance-la depuis le début.")
         if (!bowl) return tr("Bol absent : mets le bol en place.")
+        // réglages importés pas encore vérifiés pour cette recette : accord explicite exigé, aussi pour une reprise
+        // (CookScreen les bloque un par un) ; demandé avant le mixage chaud, que l'écran du robot confirme ensuite.
+        // Une fois confirmés, ils sont retenus (ReviewBook) : le lancement suivant ne redemande rien.
+        val toCheck = if (requireReview) plan.toCheck(reviews.state) else emptyList()
+        if (toCheck.isNotEmpty()) {
+            val shown = reviewed ?: return REVIEW_REFUSAL
+            if (toCheck.any { it.print !in shown }) return REVIEW_REFUSAL
+            reviews.record(plan.id, plan.title, toCheck.map { it.print }, from)
+        }
         if (plan.hotBlend && !hotBlendOk) return consentPrompt(plan)
         val back = at in 1 until plan.steps.size || (at == 0 && remainingMs > 0)
         if (!back && lidOpen && plan.steps.firstOrNull()?.stop == Stop.AUTO) return tr("Ferme le couvercle du robot.")
         val r = Run(plan, hotBlendOk, from, wall(), scale)
         run = r
-        driver.journal('I', "programme", "démarré : « ${plan.title} » (${plan.steps.size} étape${if (plan.steps.size > 1) "s" else ""}, depuis le $from)" + if (back) ", reprise à l'étape ${at + 1}" else "")
+        driver.journal('I', "programme", "démarré : « ${plan.title} » (${plan.steps.size} étape${if (plan.steps.size > 1) "s" else ""}, depuis le $from)" +
+            (if (toCheck.isNotEmpty()) toCheck.size.let { n -> val x = if (n > 1) "s" else ""; ", $n réglage$x importé$x vérifié$x par l'utilisateur" } else "") + if (back) ", reprise à l'étape ${at + 1}" else "")
         if (!back) { enter(0); return null }
         val m = plan.steps[at].machine
         if (m != null && (remainingMs > 0 || plan.steps[at].stop == Stop.AUTO)) {
@@ -675,6 +701,8 @@ class CookEngine(
     }
 
     companion object {
+        /** Refus d'une recette dont des réglages importés (Step.needsReview) ne sont pas encore vérifiés (ReviewBook). */
+        const val REVIEW_REFUSAL = "Vérifie les réglages importés de cette recette avant de la lancer."
         const val COOKING = "cooking"
         const val ADD = "add"
         const val HAND = "hand"

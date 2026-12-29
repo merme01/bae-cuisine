@@ -19,6 +19,7 @@ import app.toque.core.machine.Snapshot
 import app.toque.core.protocol.Mcc
 import app.toque.core.recipes.Recipe
 import app.toque.core.recipes.RecipeTranslator
+import app.toque.core.recipes.ReviewedSettings
 import app.toque.core.recipes.StepProgram
 import app.toque.recipes.OnlineTranslator
 import app.toque.ui.HoldButton
@@ -50,7 +51,16 @@ class CookScreen(a: MainActivity, private val recipe: Recipe, startStep: Int, pr
     private lateinit var sceneBox: FrameLayout
     private var index = startStep.coerceIn(0, maxOf(0, recipe.steps.size - 1))
     private val owned by lazy { app.toque.web.WebControl.store?.fridge() ?: emptyList() }
+    /** Étapes vérifiées pendant cet écran (en plus de celles retenues pour la recette, [toVerify]). */
     private val reviewed = HashSet<Int>()
+
+    /** Réglage importé (Step.needsReview) pas encore vérifié pour cette recette (ReviewBook, retenu d'un lancement à l'autre). */
+    private fun toVerify(i: Int): Boolean {
+        if (!a.prefs.requireReview) return false
+        val s = recipe.steps.getOrNull(i) ?: return false
+        val m = s.machine ?: return false
+        return s.needsReview && !a.app.reviews.isVerified(recipe.id, m)
+    }
     private val done = HashSet<Int>()
     private var launchedStep = -1
     /** Étapes couvertes par le programme lancé (plusieurs quand elles sont enchaînées). */
@@ -347,8 +357,10 @@ class CookScreen(a: MainActivity, private val recipe: Recipe, startStep: Int, pr
         val chained = if (a.prefs.chainSteps) chainLength(index) else 0
         if (chained > 0) {
             val next = (index + 1..index + chained).map { recipe.steps[it].machine!!.summary }
-            val list = next.take(4).joinToString("\n") { "• $it" } +
-                if (next.size > 4) "\n" + tr("… et %d autres", next.size - 4) else ""
+            // « J'ai vérifié ce réglage » vaut pour toute la série : chaque réglage importé de la série doit être visible
+            val max = if ((index + 1..index + chained).any { toVerify(it) }) next.size else 4
+            val list = next.take(max).joinToString("\n") { "• $it" } +
+                if (next.size > max) "\n" + tr("… et %d autres", next.size - max) else ""
             content.addView(Ui.text(c, tr("Puis, enchaînés automatiquement :") + "\n" + list, 15f, Ui.TEXT2)
                 .apply { setLineSpacing(0f, 1.1f) }, Ui.lp(t = 10))
         }
@@ -356,14 +368,19 @@ class CookScreen(a: MainActivity, private val recipe: Recipe, startStep: Int, pr
         content.addView(panelState, Ui.lp(t = 12))
 
         val violations = m.violations()
-        val step = recipe.steps[index]
         panelInfo = ""
         if (violations.isNotEmpty()) {
             panelInfo = tr("Réglage refusé par la sécurité : %s. Utilisez la cuisson manuelle.", violations.first().message)
         }
-        if (step.needsReview && index !in reviewed && violations.isEmpty()) {
+        // réglage importé à vérifier ici, ou dans la série qui s'enchaînera derrière lui (montrée en entier plus bas)
+        val series = if (a.prefs.chainSteps) (index..index + chainLength(index)).toList() else listOf(index)
+        val toReview = series.any { toVerify(it) }
+        if (toReview && index !in reviewed && violations.isEmpty()) {
             val rb = Ui.button(c, tr("J'ai vérifié ce réglage"), Ui.Style.GHOST, Icon.Kind.CHECK, height = 56, textSize = 17f) {
                 reviewed += index
+                // retenu pour la recette : ces réglages (celui-ci et ceux de la série montrée) ne seront plus redemandés
+                val prints = series.filter { toVerify(it) }.mapNotNull { recipe.steps[it].machine?.let { m -> ReviewedSettings.print(m) } }
+                a.app.reviews.record(recipe.id, recipe.title, prints, "robot")
                 buildPanel()
                 onSnapshot(a.snapshot)
             }
@@ -388,7 +405,7 @@ class CookScreen(a: MainActivity, private val recipe: Recipe, startStep: Int, pr
                 a.push(ManualScreen(a, m))
             }, Ui.lp(t = 8))
         }
-        val blocked = violations.isNotEmpty() || (step.needsReview && index !in reviewed)
+        val blocked = violations.isNotEmpty() || (toReview && index !in reviewed)
         Ui.setButtonEnabled(startBtn, !blocked)
     }
 

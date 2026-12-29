@@ -45,7 +45,7 @@ class WebCook(private val app: ToqueApp, publish: (String) -> Unit) {
         }
     }
 
-    val engine = CookEngine(driver, requireBowl = app.prefs.requireBowl, codec = { app.codec })
+    val engine = CookEngine(driver, requireBowl = app.prefs.requireBowl, codec = { app.codec }, reviews = app.reviews, requireReview = app.prefs.requireReview)
 
     private val recipes = object : RecipeStore {
         override fun get(id: String): Recipe? = if (id.isEmpty() || id.length > 200) null else app.recipes.get(id)
@@ -93,7 +93,7 @@ class WebCook(private val app: ToqueApp, publish: (String) -> Unit) {
         start()
     }
 
-    fun state(): Map<String, Any?> = StateJson.state(app.machine.snapshot, engine.view(), service.store.rev)
+    fun state(): Map<String, Any?> = StateJson.state(app.machine.snapshot, engine.view(), service.store.rev, app.prefs.requireReview)
 
     private var savedAt = 0L
     private var savedId = ""
@@ -145,6 +145,7 @@ class WebCook(private val app: ToqueApp, publish: (String) -> Unit) {
 
     private fun tick() {
         engine.requireBowl = app.prefs.requireBowl
+        engine.requireReview = app.prefs.requireReview
         if (engine.lid.lidWeight == null && app.prefs.lidWeight > 0) engine.lid.lidWeight = app.prefs.lidWeight
         engine.tick(SystemClock.elapsedRealtime(), app.machine.snapshot)
         val v = engine.view()

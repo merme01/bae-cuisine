@@ -43,7 +43,9 @@ class CookRoutesTest {
         override fun turboDown(accessory: Accessory, confirmedHot: Boolean, done: (Verdict) -> Unit) { ops += if (confirmedHot) "turbo+accord" else "turbo"; done(verdict) }
         override fun turboUp() { ops += "up" }
     }
-    private val engine = CookEngine(driver)
+    /** Journal des vérifications enregistrées (ReviewBook). */
+    private val reviewLog = ArrayList<String>()
+    private val engine = CookEngine(driver, reviews = app.toque.core.recipes.ReviewBook(null) { reviewLog += it }, requireReview = true)
     private val recipes = HashMap<String, Recipe>()
     private val favs = HashSet<String>()
     private var tares = 0
@@ -578,5 +580,96 @@ class CookRoutesTest {
         assertFalse(msg, msg.contains("Lance-la"))
         assertTrue(msg, msg.contains("Confirme sur le robot"))
         assertEquals(WebService.WEIGHT_UNSUPERVISED, r["code"])
+    }
+
+    // ------------------------------------------------------------------ réglages importés à vérifier (needsReview)
+
+    private val mixer = "{\"program\":\"manuel\",\"seconds\":20,\"speed\":5}"
+    private val cuire = "{\"program\":\"manuel\",\"seconds\":600,\"speed\":1,\"tempC\":100}"
+
+    @Test fun importedSettingSavedFromTheDraftKeepsItsReviewMark() {
+        val t = token()
+        // brouillon d'un import Cookomix (robot ou téléphone) : le réglage lu dans le texte arrive marqué
+        val res = json(post("/api/recipes", "{\"recipe\":{\"title\":\"Importée\",\"steps\":[{\"text\":\"Mixer\",\"machine\":$mixer,\"needsReview\":true},{\"text\":\"Cuire\",\"machine\":$cuire}]}}", t))
+        val id = res["id"] as String
+        assertEquals(listOf(true, false), recipes[id]!!.steps.map { it.needsReview })
+    }
+
+    @Test fun resavingAMarkedRecipeKeepsTheMarkUnlessValidatedOrChanged() {
+        val t = token()
+        val id = json(post("/api/recipes", "{\"recipe\":{\"title\":\"Importée\",\"steps\":[{\"text\":\"Mixer\",\"machine\":$mixer,\"needsReview\":true},{\"text\":\"Cuire\",\"machine\":$cuire,\"needsReview\":true}]}}", t))["id"] as String
+        // simple ré-enregistrement sans les marques (ancienne appli, fiche « Modifier ») : elles restent
+        assertEquals(200, post("/api/recipes", "{\"recipe\":{\"id\":\"$id\",\"title\":\"Importée\",\"steps\":[{\"text\":\"Mixer bien\",\"machine\":$mixer},{\"text\":\"Cuire\",\"machine\":$cuire}]}}", t).status)
+        assertEquals(listOf(true, true), recipes[id]!!.steps.map { it.needsReview })
+        // validé explicitement (« J'ai vérifié ») pour le premier ; réglage modifié à la main pour le second
+        val cuireModifie = "{\"program\":\"manuel\",\"seconds\":900,\"speed\":1,\"tempC\":100}"
+        assertEquals(200, post("/api/recipes", "{\"recipe\":{\"id\":\"$id\",\"title\":\"Importée\",\"steps\":[{\"text\":\"Mixer\",\"machine\":$mixer,\"reviewed\":true},{\"text\":\"Cuire\",\"machine\":$cuireModifie}]}}", t).status)
+        assertEquals(listOf(false, false), recipes[id]!!.steps.map { it.needsReview })
+    }
+
+    /**
+     * Robot qui ne demande pas la vérification (Monsieur Cuisine Connect, réglage éteint par défaut) : une recette
+     * Lidl part du premier coup, sans 409, sans liste à montrer, et rien n'est enregistré comme vérifié.
+     */
+    @Test fun cookAsksNothingWhenTheRobotDoesNotRequireAReview() {
+        engine.requireReview = false
+        val t = token()
+        recipes["lidl"] = recipes["soupe"]!!.let { r -> r.copy(id = "lidl", steps = r.steps.map { if (it.machine != null) it.copy(needsReview = true) else it }) }
+        val res = post("/api/cook", "{\"id\":\"lidl\"}", t)
+        assertEquals(200, res.status)
+        assertNull(json(res)["review"])
+        assertTrue(reviewLog.toString(), reviewLog.isEmpty())
+    }
+
+    @Test fun cookRefusesUnreviewedSettingsWithoutConfirmation() {
+        val t = token()
+        recipes["lidl"] = recipes["soupe"]!!.let { r -> r.copy(id = "lidl", steps = r.steps.map { if (it.machine != null) it.copy(needsReview = true) else it }) }
+        val refused = post("/api/cook", "{\"id\":\"lidl\"}", t)
+        assertEquals(409, refused.status)
+        assertEquals(app.toque.core.cook.CookEngine.REVIEW_REFUSAL, json(refused)["error"])
+        assertNull(engine.view())
+        // la liste à montrer vient du robot, avec l'empreinte de chaque réglage
+        val review = json(refused)["review"] as List<*>
+        assertEquals(1, review.size)
+        val item = review[0].obj()
+        assertEquals(1L, item["step"]); assertEquals("Cuire.", item["text"]); assertEquals(600L, item["setting"].obj()["seconds"])
+        // « reviewOk » seul ne vaut plus rien : il faut les réglages montrés
+        assertEquals(409, post("/api/cook", "{\"id\":\"lidl\",\"reviewOk\":true}", t).status)
+        assertEquals(200, post("/api/cook", "{\"id\":\"lidl\",\"reviewOk\":true,\"reviewed\":[\"${item["print"]}\"]}", t).status)
+        assertTrue(backend.journal.lines.any { it.msg.contains("réglages importés vérifiés") })
+    }
+
+    /** « Vérifié » retenu par recette : une liste vérifiée en partie ne redemande que le reste, puis plus rien. */
+    @Test fun cookAsksOnlyForSettingsNotYetVerified() {
+        val t = token()
+        val mix = StepMachine(StepProgram.MANUAL, 20, 5)
+        recipes["lidl2"] = Recipe(id = "lidl2", title = "Velouté",
+            steps = listOf(Step("Mettre 300 g de courgettes.", weigh = Weigh("courgettes", 300)), Step("Mixer.", mix, needsReview = true),
+                Step("Cuire.", StepMachine(StepProgram.MANUAL, 600, 1, 100), needsReview = true), Step("Servir.")))
+        val prints = (json(post("/api/cook", "{\"id\":\"lidl2\"}", t))["review"] as List<*>).map { it.obj()["print"] as String }
+        assertEquals(2, prints.size)
+        // entre-temps, le premier est vérifié sur le robot (pas à pas) ; le téléphone renvoie sa vieille liste, réduite
+        // au premier : refus, et la réponse ne redonne que le second
+        engine.reviews.record("lidl2", "Velouté", prints.take(1), "robot")
+        val again = post("/api/cook", "{\"id\":\"lidl2\",\"reviewOk\":true,\"reviewed\":[\"${prints[0]}\"]}", t)
+        assertEquals(409, again.status)
+        assertEquals(listOf(prints[1]), (json(again)["review"] as List<*>).map { it.obj()["print"] })
+        // une empreinte inventée en plus n'est pas enregistrée
+        assertEquals(200, post("/api/cook", "{\"id\":\"lidl2\",\"reviewOk\":true,\"reviewed\":[\"${prints[1]}\",\"manuel/1/10/0/0/blade/0\"]}", t).status)
+        assertEquals(prints.toSet(), engine.reviews.state.byRecipe["lidl2"])
+        assertTrue(reviewLog.toString(), reviewLog.any { it.contains("depuis le téléphone") && it.contains("« Velouté »") && it.contains("1 réglage,") })
+        assertTrue(backend.journal.lines.any { it.msg == "lancer « Velouté » (réglages importés vérifiés)" })
+        post("/api/control", "{\"action\":\"stop\"}", t); post("/api/control", "{\"action\":\"clear\"}", t)
+        // tout est vérifié : plus de fenêtre
+        assertEquals(200, post("/api/cook", "{\"id\":\"lidl2\"}", t).status)
+        post("/api/control", "{\"action\":\"stop\"}", t); post("/api/control", "{\"action\":\"clear\"}", t)
+        // « Revérifier les réglages » depuis le téléphone : redemandé
+        assertEquals(200, post("/api/reviews/forget", "{\"id\":\"lidl2\"}", t).status)
+        assertEquals(2, (json(post("/api/cook", "{\"id\":\"lidl2\"}", t))["review"] as List<*>).size)
+        engine.reviews.record("lidl2", "Velouté", prints, "robot")
+        assertEquals(200, post("/api/reviews/forget", "{\"all\":true}", t).status)
+        assertTrue(engine.reviews.state.byRecipe.isEmpty())
+        assertEquals(400, post("/api/reviews/forget", "{}", t).status)
+        assertEquals(401, post("/api/reviews/forget", "{\"all\":true}").status)
     }
 }

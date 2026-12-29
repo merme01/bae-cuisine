@@ -26,6 +26,8 @@ interface WebBackend {
     /** Historique des cuissons et rappels programmés (téléphone appairé). */
     fun history(): Map<String, Any?> = mapOf("history" to emptyList<Any>())
     fun reminders(): Map<String, Any?> = mapOf("reminders" to emptyList<Any>())
+    /** Nouveautés Lidl (lot R0) : { news: [{ id, seen }], days, max }, les plus récentes d'abord ; public, sans profil. */
+    fun news(): Map<String, Any?> = mapOf("news" to emptyList<Any>(), "days" to 30, "max" to 12)
 
     /** Réponse d'une commande : statut HTTP + corps JSON ({ error } si refus). */
     class Outcome(val status: Int, val body: Map<String, Any?>) {
@@ -98,7 +100,12 @@ object StateJson {
         )
     }
 
-    /** [run] : vue de la cuisson autonome (CookEngine.view()), null sans cuisson ; [rev] : révision des données partagées. */
-    fun state(s: Snapshot, run: Map<String, Any?>? = null, rev: Long = 1): Map<String, Any?> =
-        linkedMapOf("machine" to machine(s, run != null && run["phase"] != "done" && run["phase"] != "stopped"), "run" to run, "rev" to rev)
+    /**
+     * [run] : vue de la cuisson autonome (CookEngine.view()), null sans cuisson ; [rev] : révision des données
+     * partagées ; [reviewImported] : ce robot demande la vérification des réglages importés (sinon le téléphone n'en
+     * parle pas, parce que le robot ne la demandera pas non plus).
+     */
+    fun state(s: Snapshot, run: Map<String, Any?>? = null, rev: Long = 1, reviewImported: Boolean = false): Map<String, Any?> =
+        linkedMapOf("machine" to machine(s, run != null && run["phase"] != "done" && run["phase"] != "stopped"), "run" to run, "rev" to rev,
+            "reviewImported" to reviewImported)
 }

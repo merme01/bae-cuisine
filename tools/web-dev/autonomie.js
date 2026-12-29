@@ -227,6 +227,19 @@ function detail(r, favorite) {
 
 const COUNTDOWN_MS = 5000;
 
+// Réglages importés vérifiés, retenus par recette (core/.../recipes/ReviewedSettings.kt) : empreinte d'un réglage = tout
+// ce qui part au moteur, même forme que ReviewedSettings.print ; l'index de l'étape n'en fait pas partie.
+const REVIEW_REFUSAL = "Vérifie les réglages importés de cette recette avant de la lancer.";
+function settingPrint(m) {
+  return [m.program || "manuel", m.seconds || 0, m.speed || 0, m.tempC || 0, m.reverse ? 1 : 0, m.accessory === "whisk" ? "whisk" : "blade", m.pulses || 0].join("/");
+}
+// réglages marqués (needsReview) pas encore vérifiés pour cette recette ([verified] : empreintes déjà vérifiées)
+function toCheck(r, verified) {
+  const done = new Set(verified || []);
+  return (r.steps || []).map((s, i) => ({ s, i })).filter((x) => x.s.machine && x.s.needsReview && !done.has(settingPrint(x.s.machine)))
+    .map((x) => ({ step: x.i, text: String(x.s.text || "").slice(0, 300), setting: x.s.machine, print: settingPrint(x.s.machine) }));
+}
+
 function createEngine({ machine, setMotor, beep }) {
   let run = null;
 
@@ -291,6 +304,14 @@ function createEngine({ machine, setMotor, beep }) {
   function start(r, opts) {
     if (run && run.phase !== "done" && run.phase !== "stopped") return "Une cuisson est déjà en cours.";
     if (!machine.bowl) return "Bol absent : mets le bol en place.";
+    // réglages importés pas encore vérifiés pour cette recette : accord explicite exigé (CookEngine.REVIEW_REFUSAL), sur la
+    // liste calculée ici ; ceux confirmés sont retenus (opts.record), le lancement suivant ne redemande rien
+    const pending = toCheck(r, opts.verified);
+    if (pending.length) {
+      const shown = opts.reviewOk === true && Array.isArray(opts.reviewed) ? opts.reviewed : null;
+      if (!shown || pending.some((x) => !shown.includes(x.print))) return REVIEW_REFUSAL;
+      if (opts.record) opts.record(pending.map((x) => x.print));
+    }
     if (r.hotBlend && !opts.hotBlendOk) return "Autorise le mixage chaud pour lancer cette recette.";
     const firstStop = r.steps[0] && r.steps[0].stop;
     if (machine.lidOpen && firstStop === "auto") return "Ferme le couvercle du robot.";
@@ -406,4 +427,4 @@ function createEngine({ machine, setMotor, beep }) {
   return { start, control, tick, view };
 }
 
-module.exports = { classify, analyze, prepare, summary, detail, createEngine, norm, safe };
+module.exports = { classify, analyze, prepare, summary, detail, createEngine, norm, safe, settingPrint, toCheck, REVIEW_REFUSAL };

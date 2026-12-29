@@ -13,6 +13,7 @@ import app.toque.core.recipes.Ingredient
 import app.toque.core.recipes.IngredientGroup
 import app.toque.core.recipes.Recipe
 import app.toque.core.recipes.RecipeTranslator
+import app.toque.core.recipes.ReviewBook
 import app.toque.core.recipes.Step
 import app.toque.core.recipes.StepMachine
 import app.toque.core.recipes.StepProgram
@@ -51,7 +52,7 @@ class EngineBench(config: ControllerConfig = ControllerConfig()) {
         override fun turboUp() = b.c.turboRelease()
         override fun journal(level: Char, tag: String, msg: String) { log += "$level [$tag] $msg" }
     }
-    val e = CookEngine(driver, wall = { 42L })
+    val e = CookEngine(driver, wall = { 42L }, reviews = ReviewBook(null) { log += "I [vérification] $it" }, requireReview = true)
     val phases = ArrayList<String>()
 
     init { tick() }
@@ -130,6 +131,107 @@ class CookEngineTest {
         assertEquals(listOf("add", "auto", "add", "auto", "end"), p.steps.map { it.stop })
         assertFalse(p.hotBlend)
         assertEquals(1, p.stops)
+    }
+
+    /** Réglage importé non vérifié (needsReview) : rien ne part sans accord explicite, même en reprise. */
+    @Test fun unreviewedImportedSettingsNeedAnExplicitConfirmation() {
+        val imported = pancake.copy(steps = pancake.steps.map { if (it.machine != null) it.copy(needsReview = true) else it })
+        val plan = StepAnalysis.plan(imported)
+        assertEquals(3, plan.toReview)
+        assertEquals(listOf(false, true, true, true, false), plan.steps.map { it.needsReview })
+        assertEquals(0, StepAnalysis.plan(pancake).toReview)
+        val x = EngineBench()
+        assertEquals(CookEngine.REVIEW_REFUSAL, x.e.start(plan, hotBlendOk = false, from = "téléphone"))
+        assertEquals(CookEngine.REVIEW_REFUSAL, x.e.start(plan, hotBlendOk = false, at = 2, remainingMs = 2_000))
+        assertNull(x.e.view())
+        x.run(1_000)
+        assertTrue(x.specs.isEmpty())
+        assertNull(x.e.start(plan, hotBlendOk = false, from = "téléphone", reviewed = plan.toCheck(x.e.reviews.state).map { it.print }))
+        assertEquals("add", x.e.phase)
+        assertTrue(x.log.toString(), x.log.any { "réglages importés vérifiés" in it })
+    }
+
+    /**
+     * Robot dont les réglages importés sont déjà les siens (Monsieur Cuisine Connect : les recettes Lidl sont
+     * écrites pour lui) : la vérification n'est pas demandée, et rien n'est enregistré comme vérifié.
+     */
+    @Test fun importedSettingsAreNotCheckedWhenTheRobotDoesNotAskForThem() {
+        val imported = pancake.copy(steps = pancake.steps.map { if (it.machine != null) it.copy(needsReview = true) else it })
+        val plan = StepAnalysis.plan(imported)
+        val x = EngineBench()
+        // éteint par défaut : un robot qui ne configure rien ne demande rien
+        assertFalse(CookEngine(x.driver).requireReview)
+        x.e.requireReview = false
+        assertNull(x.e.start(plan, hotBlendOk = false, from = "téléphone"))
+        assertEquals("add", x.e.phase)
+        assertTrue(x.e.reviews.state.byRecipe.isEmpty())
+        assertTrue(x.log.toString(), x.log.none { "réglages importés vérifiés" in it })
+    }
+
+    private val lidlCrepes = pancake.copy(id = "mc-crepes", steps = pancake.steps.map { if (it.machine != null) it.copy(needsReview = true) else it })
+
+    private fun EngineBench.stopAndClear() { assertNull(e.control("stop")); assertNull(e.control("clear")) }
+
+    /** « Vérifié » est retenu par recette : une fois la liste confirmée, le lancement suivant part sans fenêtre. */
+    @Test fun onceConfirmedTheRecipeStartsWithoutAskingAgain() {
+        val x = EngineBench()
+        val plan = StepAnalysis.plan(lidlCrepes)
+        val shown = plan.toCheck(x.e.reviews.state)
+        assertEquals(listOf(1, 2, 3), shown.map { it.index })
+        assertNull(x.e.start(plan, hotBlendOk = false, from = "téléphone", reviewed = shown.map { it.print }))
+        assertTrue(x.log.toString(), x.log.any { "réglages vérifiés" in it && "3 réglages" in it && "téléphone" in it })
+        x.stopAndClear()
+        assertTrue(plan.toCheck(x.e.reviews.state).isEmpty())
+        assertNull(x.e.start(StepAnalysis.plan(lidlCrepes), hotBlendOk = false, from = "robot"))
+        assertEquals("add", x.e.phase)
+    }
+
+    /** La synchro ou une modification change un réglage : lui seul redevient à vérifier. */
+    @Test fun aChangedSettingIsAskedAgain() {
+        val x = EngineBench()
+        val plan = StepAnalysis.plan(lidlCrepes)
+        assertNull(x.e.start(plan, hotBlendOk = false, reviewed = plan.toCheck(x.e.reviews.state).map { it.print }))
+        x.stopAndClear()
+        val synced = lidlCrepes.copy(steps = lidlCrepes.steps.mapIndexed { i, s -> if (i == 3) s.copy(machine = manual(6, 3)) else s })
+        val p2 = StepAnalysis.plan(synced)
+        assertEquals(CookEngine.REVIEW_REFUSAL, x.e.start(p2, hotBlendOk = false))
+        assertEquals(listOf(3), p2.toCheck(x.e.reviews.state).map { it.index })
+        assertNull(x.e.view())
+    }
+
+    /** Le serveur décide sur sa propre liste : un accord qui ne couvre pas tous les réglages à vérifier ne vaut rien. */
+    @Test fun aPartialConfirmationIsRefusedAndRecordsNothing() {
+        val x = EngineBench()
+        val plan = StepAnalysis.plan(lidlCrepes)
+        val shown = plan.toCheck(x.e.reviews.state).map { it.print }
+        assertEquals(CookEngine.REVIEW_REFUSAL, x.e.start(plan, hotBlendOk = false, reviewed = shown.drop(1) + "manuel/1/1/0/0/blade/0"))
+        assertEquals(CookEngine.REVIEW_REFUSAL, x.e.start(plan, hotBlendOk = false, reviewed = emptyList()))
+        assertEquals(3, plan.toCheck(x.e.reviews.state).size)
+        assertNull(x.e.view())
+        // un réglage déjà vérifié n'a plus besoin d'être renvoyé ; une empreinte en trop n'est pas enregistrée
+        x.e.reviews.record(plan.id, plan.title, shown.take(1), "robot")
+        assertNull(x.e.start(plan, hotBlendOk = false, reviewed = shown.drop(1) + "manuel/1/1/0/0/blade/0"))
+        assertEquals(setOf(*shown.toTypedArray()), x.e.reviews.state.byRecipe.getValue(plan.id))
+    }
+
+    /** Reprise d'une recette mise de côté : même règle (vérifiée : sans fenêtre ; sinon refusée). */
+    @Test fun resumingFollowsTheSameRule() {
+        val x = EngineBench()
+        val plan = StepAnalysis.plan(lidlCrepes)
+        assertEquals(CookEngine.REVIEW_REFUSAL, x.e.start(plan, hotBlendOk = false, at = 2, remainingMs = 2_000))
+        assertNull(x.e.start(plan, hotBlendOk = false, at = 2, remainingMs = 2_000, reviewed = plan.toCheck(x.e.reviews.state).map { it.print }))
+        assertEquals("paused", x.e.phase)
+        x.stopAndClear()
+        assertNull(x.e.start(plan, hotBlendOk = false, at = 2, remainingMs = 2_000))
+        assertEquals("paused", x.e.phase)
+    }
+
+    /** Le mode manuel n'est jamais concerné (une étape sans marque). */
+    @Test fun manualModeIsUntouched() {
+        val x = EngineBench()
+        val plan = CookPlan("manuel", "Mode manuel · réglage libre", listOf(CookStep("Réglage manuel", manual(5, 2), null, Stop.AUTO, false, 0)), false, 0)
+        assertNull(x.e.start(plan, hotBlendOk = false, from = "téléphone"))
+        assertTrue(x.e.reviews.state.byRecipe.isEmpty())
     }
 
     /** Relevé sur le robot : fermer le couvercle fait monter la balance à 4920 g pendant une seconde. */

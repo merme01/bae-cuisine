@@ -47,6 +47,13 @@ class HomeScreen(a: MainActivity) : Screen(a) {
         }
     }
 
+    // rangée du bas : nouveautés Lidl (s'il y en a) ou cuisines du monde, au choix par l'en-tête
+    private lateinit var newsTitle: TextView
+    private lateinit var worldTitle: TextView
+    private var news: List<SearchIndex.Entry> = emptyList()
+    private var groups: List<Map.Entry<String, List<SearchIndex.Entry>>> = emptyList()
+    private var showNews = true
+
     override fun build(): View {
         val root = Ui.horizontal(c, Gravity.TOP)
         root.setPadding(Ui.u(20), Ui.u(4), Ui.u(20), Ui.u(16))
@@ -115,10 +122,20 @@ class HomeScreen(a: MainActivity) : Screen(a) {
         right.addView(tiles, LinearLayout.LayoutParams(Ui.MATCH, 0, 1f).apply { topMargin = Ui.u(18) })
 
         val head = Ui.horizontal(c)
-        head.addView(Ui.text(c, tr("Cuisines du monde"), 21f, Ui.TEXT, Ui.MEDIUM), LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
+        newsTitle = Ui.text(c, "", 21f, Ui.TEXT, Ui.MEDIUM).apply { setPadding(0, Ui.u(6), Ui.u(22), Ui.u(6)) }
+        newsTitle.isClickable = true
+        newsTitle.setOnClickListener { showNews = true; drawRow() }
+        head.addView(newsTitle)
+        worldTitle = Ui.text(c, tr("Cuisines du monde"), 21f, Ui.TEXT, Ui.MEDIUM).apply { setPadding(0, Ui.u(6), 0, Ui.u(6)) }
+        worldTitle.isClickable = true
+        worldTitle.setOnClickListener { showNews = false; drawRow() }
+        head.addView(worldTitle, LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
         val all = Ui.text(c, tr("Tout voir"), 17f, Ui.ACCENT, Ui.MEDIUM).apply { setPadding(Ui.u(10), Ui.u(6), 0, Ui.u(6)) }
         all.isClickable = true
-        all.setOnClickListener { a.openTab("recettes") }
+        all.setOnClickListener {
+            val ids = news.mapTo(HashSet()) { it.id }
+            if (showNews && ids.isNotEmpty()) a.push(RecipesScreen(a, start = RecipeFilter(accept = { it.id in ids }))) else a.openTab("recettes")
+        }
         head.addView(all)
         right.addView(head, Ui.lp(Ui.MATCH, Ui.WRAP, t = 18))
         world = Ui.horizontal(c, Gravity.TOP)
@@ -193,7 +210,32 @@ class HomeScreen(a: MainActivity) : Screen(a) {
             box.setOnClickListener { a.push(RecipesScreen(a, start = RecipeFilter(theme = theme))) }
             tiles.addView(box, LinearLayout.LayoutParams(0, Ui.MATCH, 1f).apply { if (k == 0) rightMargin = Ui.u(12) })
         }
-        val groups = all.filter { it.cuisine.isNotEmpty() && it.cuisine != "Français" }.groupBy { it.cuisine }.entries.sortedByDescending { it.value.size }.take(5)
+        groups = all.filter { it.cuisine.isNotEmpty() && it.cuisine != "Français" }.groupBy { it.cuisine }.entries.sortedByDescending { it.value.size }.take(5)
+        // nouveautés Lidl : état en mémoire, filtré par le profil (shown) ; calculé seulement quand le catalogue change
+        news = a.app.recipes.newsShown()
+        drawRow()
+    }
+
+    /** Rangée du bas : les 5 dernières nouveautés, ou les cuisines du monde. */
+    private fun drawRow() {
+        world.removeAllViews()
+        val withNews = news.isNotEmpty() && showNews
+        newsTitle.visibility = if (news.isEmpty()) View.GONE else View.VISIBLE
+        newsTitle.text = tr("Nouveautés · %d", news.size)
+        newsTitle.setTextColor(if (withNews) Ui.TEXT else Ui.TEXT3)
+        worldTitle.setTextColor(if (withNews) Ui.TEXT3 else Ui.TEXT)
+        if (withNews) {
+            for (e in news.take(5)) {
+                val col = Ui.vertical(c, Gravity.CENTER_HORIZONTAL)
+                col.addView(Parts.photo(c, a.app.recipes, e.title, e.image, 36f, Ui.u(72)), LinearLayout.LayoutParams(Ui.u(72), Ui.u(72)))
+                col.addView(Ui.ellipsize(Ui.text(c, e.title, 15f, Ui.TEXT, Ui.MEDIUM)), Ui.lp(Ui.WRAP, Ui.WRAP, t = 8))
+                col.isClickable = true
+                col.contentDescription = e.title
+                col.setOnClickListener { open(e.id) }
+                world.addView(col, LinearLayout.LayoutParams(0, Ui.WRAP, 1f).apply { leftMargin = Ui.u(4); rightMargin = Ui.u(4) })
+            }
+            return
+        }
         for (g in groups) {
             val col = Ui.vertical(c, Gravity.CENTER_HORIZONTAL)
             val pic = g.value.firstOrNull { it.image.isNotBlank() && a.app.recipes.thumbFile(it.image) != null }

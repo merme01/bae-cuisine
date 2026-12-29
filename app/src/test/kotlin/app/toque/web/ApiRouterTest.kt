@@ -39,6 +39,7 @@ class FakeBackend : WebBackend {
     override fun image(id: String, large: Boolean) = if (id == "r1") WebBackend.Image(byteArrayOf(1, 2, 3)) else null
     override fun asset(rel: String) = if (rel == "index.html") "<!doctype html>".toByteArray() else null
     override fun state() = StateJson.state(snapshot)
+    override fun news() = mapOf("news" to listOf(mapOf("id" to "mc-9", "seen" to 1_766_000_000_000L)), "days" to 30, "max" to 12)
 }
 
 class ApiRouterTest {
@@ -96,6 +97,11 @@ class ApiRouterTest {
         assertEquals(404, req("GET", "/api/image/r2").status)
         assertEquals(404, req("GET", "/api/sim").status)
         assertEquals(401, req("GET", "/api/notes").status)   // notes personnelles : téléphone appairé seulement
+        // nouveautés Lidl : publiques comme la liste des recettes (aucune donnée personnelle, pas filtrées par le profil)
+        val n = req("GET", "/api/news")
+        assertEquals(200, n.status)
+        assertEquals("mc-9", (json(n)["news"] as List<*>).single().obj()["id"])
+        assertEquals(30L, json(n)["days"])
     }
 
     @Test fun recipesGzipWhenAccepted() {

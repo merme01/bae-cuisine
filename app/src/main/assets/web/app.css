@@ -998,6 +998,7 @@ body[data-page="semaine"] .wk-day{padding:8px 12px;gap:4px 10px}
 .row > svg:last-child{width:20px;height:20px;flex:none;color:var(--text2)}
 .row .tx{flex:1;min-width:0;display:flex;flex-direction:column}
 .row .tx span{font-size:14px;color:var(--text2)}
+button.row{width:100%;background:none;border:0;border-bottom:1px solid var(--stroke);font:inherit;text-align:left;cursor:pointer}
 .fold{border-top:1px solid var(--stroke);padding-top:4px}
 .fold summary{min-height:44px;display:flex;align-items:center;font-weight:600;color:var(--accent2);cursor:pointer}
 .fold[open] summary{margin-bottom:8px}

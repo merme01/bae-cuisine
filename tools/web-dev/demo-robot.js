@@ -144,8 +144,19 @@
         r = Object.assign({}, r0, { title: r0.title + " (×" + (Math.round(k * 100) / 100).toString().replace(".", ",") + ")",
           steps: r0.steps.map((s) => s.weigh ? Object.assign({}, s, { weigh: { label: s.weigh.label, grams: Math.round(s.weigh.grams * k) } }) : s) });
       }
-      const err = engine.start(r, { hotBlendOk: !!body.hotBlendOk, from: "téléphone" });
+      // réglages importés vérifiés une fois par recette (comme le robot), gardés dans ce navigateur
+      const verified = (user.verified || {})[r0.id] || [];
+      const err = engine.start(r, { hotBlendOk: !!body.hotBlendOk, reviewOk: body.reviewOk === true, from: "téléphone", verified,
+        reviewed: Array.isArray(body.reviewed) ? body.reviewed.filter((x) => typeof x === "string").slice(0, 200) : [],
+        record: (prints) => { user.verified = user.verified || {}; user.verified[r0.id] = verified.filter((x) => !prints.includes(x)).concat(prints).slice(-80); keep(); } });
+      if (err === A.REVIEW_REFUSAL) return [409, { error: err, review: A.toCheck(r, verified) }];
       return err ? [409, { error: err }] : [200, { ok: true }];
+    }
+    if (p === "/api/reviews/forget") {
+      user.verified = user.verified || {};
+      if (body.all === true) { const n = Object.keys(user.verified).length; user.verified = {}; keep(); return [200, { ok: true, recipes: n }]; }
+      if (typeof body.id !== "string" || !body.id) return [400, { error: "Recette manquante." }];
+      const had = !!user.verified[body.id]; delete user.verified[body.id]; keep(); return [200, { ok: true, forgotten: had }];
     }
     if (p === "/api/control") { const err = engine.control(String(body.action || ""), body); return err ? [409, { error: err }] : [200, { ok: true }]; }
     if (p === "/api/manual") {

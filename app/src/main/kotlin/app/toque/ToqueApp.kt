@@ -50,6 +50,13 @@ class ToqueApp : Application() {
             return codecCache
         }
     val sounds: app.toque.ui.Sounds by lazy { app.toque.ui.Sounds(this, prefs) }
+    /**
+     * Réglages importés vérifiés, par recette (files/reglages-verifies.json, SafeFile) : partagés par le moteur de
+     * cuisson (Lancer, /api/cook, reprise) et le pas à pas ; à part des recettes, que la synchro de nuit réécrit.
+     */
+    val reviews: app.toque.core.recipes.ReviewBook by lazy {
+        app.toque.core.recipes.ReviewBook(java.io.File(filesDir, "reglages-verifies.json")) { msg -> log.write("vérification", msg) }
+    }
 
     /** Plantages de l'interface à la suite (lus par le filet anti-enfermement `bae-home.sh`). */
     val crashes: CrashStreak by lazy { CrashStreak(java.io.File(filesDir, CrashStreak.FILE)) }
