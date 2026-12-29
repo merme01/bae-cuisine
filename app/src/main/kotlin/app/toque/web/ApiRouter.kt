@@ -2,6 +2,7 @@ package app.toque.web
 
 import app.toque.core.i18n.tr
 import app.toque.core.json.Json
+import app.toque.core.update.ApkUpload
 import java.net.Socket
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -24,11 +25,29 @@ class ApiRouter(
     private val alerts = HashMap<String, Long>()
 
     /**
+     * Refus **dès l'en-tête**, avant de lire le moindre octet du corps : une commande (POST /api/…, hors appairage
+     * et envoi d'APK, qui ont leurs propres contrôles) d'un appareil non appairé reçoit son 401 tout de suite.
+     * Sans quoi un corps annoncé de 100 Ko, envoyé au compte-gouttes, gardait un fil (de tri, quand le serveur
+     * est saturé) jusqu'à 10 s avant le refus, et retardait le Stop d'un téléphone appairé.
+     * null : la requête suit son cours ([handle] refait tous les contrôles).
+     */
+    fun refuseBeforeBody(head: Head): Response? {
+        if (head.method != "POST" || !head.path.startsWith("/api/") || head.path == "/api/pair" || head.path == ApkUpload.PATH) return null
+        if (!WebSecurity.hostAllowed(head.header("host"))) return Response.text(421, tr("Hôte non autorisé"))
+        if (pairing.authorized(head.header("authorization"))) return null
+        val ip = head.ip
+        if (limiter.limited("all:$ip", 900, 60_000)) return Response.error(429, tr("Trop de requêtes : réessaie dans une minute."))
+        alertOnce("401:$ip", "commande refusée : appareil non appairé ($ip)")
+        return Response.error(401, tr("Appaire d'abord ce téléphone avec le code affiché sur le robot."))
+    }
+
+    /**
      * POST /api/update, appelé par [WebServer] juste après l'en-tête : le corps (l'APK) n'est pas encore
      * lu. **Mêmes contrôles que les autres commandes** — hôte, débit, appareil appairé — avant d'en lire
-     * le moindre octet.
+     * le moindre octet. [beforeBody] (le « 100 Continue » d'un client qui l'a demandé) n'est appelé qu'une
+     * fois l'envoi accepté, juste avant la lecture du corps : un refus n'invite personne à envoyer 64 Mo.
      */
-    fun upload(head: Head, input: java.io.InputStream, socket: Socket?): Response {
+    fun upload(head: Head, input: java.io.InputStream, socket: Socket?, beforeBody: () -> Unit = {}): Response {
         if (!WebSecurity.hostAllowed(head.header("host"))) return Response.text(421, tr("Hôte non autorisé"))
         val ip = head.ip
         if (limiter.limited("all:$ip", 900, 60_000)) return Response.error(429, tr("Trop de requêtes : réessaie dans une minute."))
@@ -43,7 +62,7 @@ class ApiRouter(
         val up = updates ?: return ApkUploadRoute.refuse(
             input, socket, 501, tr("Mise à jour par l'interface web indisponible."),
         ).response
-        val o = up.receive(head, input, pairing.deviceOf(auth) ?: ip, socket)
+        val o = up.receive(head, input, pairing.deviceOf(auth) ?: ip, socket, beforeBody)
         backend.journal.add(o.level, "maj", o.log)
         return o.response
     }
@@ -56,19 +75,20 @@ class ApiRouter(
         val ip = req.ip
         if (limiter.limited("all:$ip", 900, 60_000)) return Response.error(429, tr("Trop de requêtes : réessaie dans une minute."))
         val post = req.method == "POST"
-        if (post && limiter.limited("post:$ip", 90, 60_000)) return Response.error(429, tr("Trop de commandes : réessaie dans une minute."))
         if (req.method == "GET") get(req, p, socket)?.let { return it }
         if (!post) return Response.error(if (req.method == "GET") 404 else 405, if (req.method == "GET") tr("Inconnu") else tr("Méthode non autorisée"))
 
-        // pas de requête « simple » cross-site (text/plain sans pré-vol CORS) : JSON obligatoire
+        // pas de requête « simple » cross-site (text/plain sans pré-vol CORS) : JSON obligatoire. Vérifié avant le
+        // quota de commandes : une page piégée ne peut pas épuiser celui du téléphone.
         if (!WebSecurity.isJson(req.header("content-type"))) return Response.error(415, tr("JSON attendu."))
-        val body = parseBody(req.body)
-        if (p == "/api/pair") return pair(ip, body)
+        if (limiter.limited("post:$ip", 90, 60_000)) return Response.error(429, tr("Trop de commandes : réessaie dans une minute."))
+        if (p == "/api/pair") return pair(ip, parseBody(req.body))
         if (!pairing.authorized(req.header("authorization"))) {
             alertOnce("401:$ip", "commande refusée : appareil non appairé ($ip)")
             return Response.error(401, tr("Appaire d'abord ce téléphone avec le code affiché sur le robot."))
         }
-        return postAuthed(req, p, body)
+        // corps analysé seulement pour un téléphone appairé
+        return postAuthed(req, p, parseBody(req.body))
     }
 
     private fun get(req: Request, p: String, socket: Socket?): Response? {

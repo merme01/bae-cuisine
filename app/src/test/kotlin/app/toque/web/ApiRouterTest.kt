@@ -67,6 +67,26 @@ class ApiRouterTest {
     private fun json(r: Response) = Json.parse(String(r.body, Charsets.UTF_8)).obj()
     private fun pair(ip: String = "10.0.0.5"): String = json(req("POST", "/api/pair", "{\"code\":\"${pairing.open()}\",\"device\":\"Mozilla/5.0 (iPhone; CPU iPhone OS 17_0)\"}", ip = ip))["token"] as String
 
+    /** Un POST refusé pour son type (page piégée, text/plain) n'entame pas le quota de commandes du téléphone. */
+    @Test fun aNonJsonPostDoesNotSpendTheCommandQuota() {
+        val t = pair("10.0.0.7")
+        repeat(120) { assertEquals(415, req("POST", "/api/control", "{}", type = "text/plain", ip = "10.0.0.7").status) }
+        assertEquals(404, req("POST", "/api/sim", "{}", token = t, ip = "10.0.0.7").status)
+    }
+
+    /** Refus dès l'en-tête : une commande non appairée ; jamais l'appairage, l'envoi d'APK ni un téléphone appairé. */
+    @Test fun anUnpairedCommandIsRefusedBeforeItsBody() {
+        fun head(path: String, token: String? = null, method: String = "POST") = Head(method, path, emptyMap(),
+            HashMap<String, String>().apply { put("host", "192.168.1.20:8080"); if (token != null) put("authorization", "Bearer $token") },
+            "10.0.0.5", false)
+        assertEquals(401, router.refuseBeforeBody(head("/api/control"))?.status)
+        assertEquals(401, router.refuseBeforeBody(head("/api/cook", token = "faux"))?.status)
+        assertEquals(null, router.refuseBeforeBody(head("/api/pair")))
+        assertEquals(null, router.refuseBeforeBody(head(app.toque.core.update.ApkUpload.PATH)))
+        assertEquals(null, router.refuseBeforeBody(head("/api/state", method = "GET")))
+        assertEquals(null, router.refuseBeforeBody(head("/api/control", token = pair())))
+    }
+
     @Test fun foreignHostRefused() {
         assertEquals(421, req("GET", "/api/info", host = "evil.example").status)
         assertEquals(421, req("GET", "/", host = "").status)
